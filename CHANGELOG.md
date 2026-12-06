@@ -14,6 +14,16 @@ How to add a release:
 3. Run `node scripts/changelog.mjs generate` and commit the generated files.
 4. Publish (see `mobile/UPDATE_SYSTEM.md`): OTA update for JS-only changes, APK for native changes.
 
+## [2.6.1] - 2026-12-06
+
+First over-the-air update.
+
+### Added
+- Settings → About now shows the app version and whether you are running the built-in bundle or an update delivered over the air.
+
+### Fixed
+- Changing the email-alert setting no longer fails after a PIN check (a missing storage key caused an error).
+
 ## [2.6.0] - 2026-12-06
 
 Maintenance release.

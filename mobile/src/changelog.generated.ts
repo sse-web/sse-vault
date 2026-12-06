@@ -13,9 +13,28 @@ export interface ChangelogEntry {
   sections: ChangelogSection[];
 }
 
-export const LATEST_VERSION = "2.6.0";
+export const LATEST_VERSION = "2.6.1";
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    "version": "2.6.1",
+    "date": "2026-12-06",
+    "summary": "First over-the-air update.",
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Settings → About now shows the app version and whether you are running the built-in bundle or an update delivered over the air."
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Changing the email-alert setting no longer fails after a PIN check (a missing storage key caused an error)."
+        ]
+      }
+    ]
+  },
   {
     "version": "2.6.0",
     "date": "2026-12-06",
