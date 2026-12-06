@@ -13,9 +13,28 @@ export interface ChangelogEntry {
   sections: ChangelogSection[];
 }
 
-export const LATEST_VERSION = "2.6.1";
+export const LATEST_VERSION = "2.6.2";
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    "version": "2.6.2",
+    "date": "2026-12-06",
+    "summary": "",
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Settings → About now also shows which runtime the app was built with and whether instant (over-the-air) updates are active."
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Corrected the release notes of version 2.6.0 shown in What's new."
+        ]
+      }
+    ]
+  },
   {
     "version": "2.6.1",
     "date": "2026-12-06",
@@ -38,12 +57,12 @@ export const CHANGELOG: ChangelogEntry[] = [
   {
     "version": "2.6.0",
     "date": "2026-12-06",
-    "summary": "Maintenance release.",
+    "summary": "First build with instant (over-the-air) updates switched on.",
     "sections": [
       {
-        "title": "Changed",
+        "title": "Added",
         "items": [
-          "Version bump on top of 2.5.0. (Edit this section with the real changes before publishing.)"
+          "The Android app can now receive small improvements and fixes in the background, without installing a new APK."
         ]
       }
     ]

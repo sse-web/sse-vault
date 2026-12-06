@@ -61,6 +61,12 @@ OTA stays **disabled** (the app behaves like before) until you do this:
 
 CI writes the project id into `app.json` inside the runner only (`mobile/scripts/configure-ota.mjs`); nothing secret is committed.
 
+## Gotchas
+
+- **Never re-run the APK workflow with a version that already has a release.** The `vX.Y.Z` tag stays on the OLD commit, so the OTA classifier would compare against the wrong code. Always give every APK build a new version.
+- If the OTA classifier compares against the wrong base, run the OTA workflow with **base_ref** = the commit SHA (or tag) your installed APK was built from.
+- Settings → About shows the installed APK's **runtime** and whether instant updates are active. The OTA workflow publishes for the `expo.runtimeVersion` in `mobile/app.json`; those two must match.
+
 ## How the APK updater works
 
 1. The app asks `/api/apk/latest` (web backend) for the latest full GitHub release (pre-releases such as OTA records are ignored).
