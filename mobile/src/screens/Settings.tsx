@@ -484,7 +484,11 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
           <SettingsRow
             icon="information-circle-outline"
             title={`SSE Vault ${LATEST_VERSION}`}
-            subtitle={`App build ${Application.nativeApplicationVersion ?? "?"} · ${ota.info.embedded ? "built-in bundle" : "updated over the air"}`}
+            subtitle={
+              ota.stage === "off"
+                ? `App build ${Application.nativeApplicationVersion ?? "?"} · instant updates off in this build`
+                : `App build ${Application.nativeApplicationVersion ?? "?"} · runtime ${ota.info.runtimeVersion ?? "?"} · ${ota.info.embedded ? "built-in bundle" : "updated over the air"}`
+            }
           />
           <SettingsRow
             icon="cloud-download-outline"

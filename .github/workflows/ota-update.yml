@@ -19,6 +19,10 @@ on:
         description: "Markdown notes, used only when notes_source = custom"
         required: false
         type: string
+      base_ref:
+        description: "Optional: commit SHA or tag your INSTALLED APK was built from (blank = newest vX.Y.Z release tag)"
+        required: false
+        type: string
       channel:
         description: "OTA channel (must match the channel the installed APK was built with)"
         required: false
@@ -59,7 +63,9 @@ jobs:
 
       - name: Classify changes since the last APK
         id: classify
-        run: node mobile/scripts/classify-update.mjs --github-output
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+        run: node mobile/scripts/classify-update.mjs --github-output ${BASE_REF:+--base "$BASE_REF"}
 
       - name: Stop unless this can ship over the air
         if: steps.classify.outputs.type != 'OTA'

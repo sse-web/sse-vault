@@ -14,6 +14,14 @@ How to add a release:
 3. Run `node scripts/changelog.mjs generate` and commit the generated files.
 4. Publish (see `mobile/UPDATE_SYSTEM.md`): OTA update for JS-only changes, APK for native changes.
 
+## [2.6.2] - 2026-12-06
+
+### Added
+- Settings → About now also shows which runtime the app was built with and whether instant (over-the-air) updates are active.
+
+### Fixed
+- Corrected the release notes of version 2.6.0 shown in What's new.
+
 ## [2.6.1] - 2026-12-06
 
 First over-the-air update.
@@ -26,10 +34,10 @@ First over-the-air update.
 
 ## [2.6.0] - 2026-12-06
 
-Maintenance release.
+First build with instant (over-the-air) updates switched on.
 
-### Changed
-- Version bump on top of 2.5.0. (Edit this section with the real changes before publishing.)
+### Added
+- The Android app can now receive small improvements and fixes in the background, without installing a new APK.
 
 ## [2.5.0] - 2026-12-06
 
