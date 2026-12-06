@@ -53,6 +53,12 @@ export const c = {
   warn: "#f59e0b",
   info: "#06b6d4",
   isLight: false,
+  /** True for the Liquid Glass surface (translucent cards over a blurred colour backdrop). */
+  glass: false,
+  /** Opaque panel colour for sheets/dialogs (equals card2 except on glass, where cards are see-through). */
+  solid: "#18181d",
+  /** Backdrop glow colours used by the glass theme. */
+  glow: ["#38bdf8", "#8b5cf6", "#06b6d4"] as string[],
 };
 
 export const radius = {
@@ -109,6 +115,9 @@ export function applyTheme(t: ThemePrefs) {
     warn: accent.id === "amber" ? solidAccent : "#f59e0b",
     info: light ? "#0891b2" : "#06b6d4",
     isLight: light,
+    glass: surface.id === "glass",
+    solid: surface.id === "glass" ? (light ? "#f3f6ff" : "#111a33") : pal.card2,
+    glow: [solidAccent, light ? "#a78bfa" : "#8b5cf6", light ? "#67e8f9" : "#06b6d4"],
   });
 
   // Match website's dynamic radius scaling (0rem -> sharp, 0.5rem -> default, 0.75rem -> pill-soft)

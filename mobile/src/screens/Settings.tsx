@@ -20,7 +20,10 @@ import { c } from "../theme";
 import { clearOffline, isOfflineEnabled, setOfflineEnabled } from "../offline";
 import { getAutofillStatus, openAndroidAutofillSettings, setAutofillPrefs, syncVaultToAutofill, type AutofillStatus } from "../autofill";
 import { currentVersion } from "../updates";
+import { WhatsNewModal } from "../WhatsNew";
+import { LATEST_VERSION } from "../changelog.generated";
 import { useUpdater } from "../Update";
+import { useOta } from "../ota";
 import { ThemeCustomizerCard } from "../ThemeCustomizerCard";
 import {
   Button,
@@ -43,6 +46,7 @@ const AUTO_LOCK: { m: number; label: string }[] = [
   { m: 15, label: "15 min" },
   { m: 30, label: "30 min" },
   { m: 60, label: "1 hour" },
+  { m: 0, label: "Only when closed" },
 ];
 
 export default function Settings({ onImport, onTrash, onArchive }: { onImport: () => void; onTrash: () => void; onArchive: () => void }) {
@@ -67,6 +71,8 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
     usePrefs();
   const { items, archivedItems, savedAt, refresh } = useVault();
   const updater = useUpdater();
+  const ota = useOta();
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const toast = useToast();
 
   const [bioModal, setBioModal] = useState(false);
@@ -406,7 +412,7 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
               marginBottom: 10,
             }}
           >
-            Lock after the app has been in the background for:
+            Locks only when the app is in the background or closed, never while you are using it. Lock after being in the background for:
           </Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
             {AUTO_LOCK.map((o) => (
@@ -471,6 +477,45 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
             </>
           )}
         </Card>
+
+        <SectionTitle>About</SectionTitle>
+        <Card style={{ padding: 0 }}>
+          <SettingsRow
+            icon="cloud-download-outline"
+            title="Instant updates"
+            subtitle={
+              ota.stage === "off"
+                ? "Not available in this build. APK updates still work."
+                : ota.stage === "checking"
+                  ? "Checking…"
+                  : ota.stage === "downloading"
+                    ? "Downloading update…"
+                    : ota.stage === "ready"
+                      ? "Update downloaded. Tap to restart and apply."
+                      : ota.stage === "error"
+                        ? ota.error || "Could not check."
+                        : `Up to date · ${ota.info.embedded ? "built-in" : "OTA"} bundle`
+            }
+            onPress={
+              ota.stage === "off"
+                ? undefined
+                : ota.stage === "ready"
+                  ? () => void ota.apply()
+                  : async () => {
+                      const r = await ota.check(true);
+                      toast.show(r === "none" ? "You have the latest version" : r === "ready" ? "Update ready" : "Could not check");
+                    }
+            }
+          />
+          <SettingsRow
+            icon="sparkles-outline"
+            title="What's new"
+            subtitle={`Version ${LATEST_VERSION} · see what changed`}
+            onPress={() => setWhatsNewOpen(true)}
+            last
+          />
+        </Card>
+        <WhatsNewModal visible={whatsNewOpen} onClose={() => setWhatsNewOpen(false)} startWithHistory />
 
         <SectionTitle>Data</SectionTitle>
         <Card style={{ padding: 0 }}>

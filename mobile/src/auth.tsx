@@ -14,7 +14,6 @@ export type Phase = "loading" | "signedOut" | "pinSetup" | "pinReset" | "locked"
 const K_SESSION = "sse_session";
 const K_BIO_PIN = "sse_bio_pin";
 const K_BIO_ON = "sse_bio_on";
-const K_PIN = "sse_pin_token";
 
 interface AuthCtx {
   phase: Phase;
@@ -122,7 +121,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setApiHandlers({
       onUnauthorized: () => void resetToSignedOut(),
-      onLocked: () => lock(),
+      onLocked: () => {
+        // Make the lock visible: explain why the PIN screen appeared.
+        setError("Your vault session ended. Enter your PIN to continue.");
+        lock();
+      },
     });
     (async () => {
       const hw = await LocalAuth.hasHardwareAsync().catch(() => false);

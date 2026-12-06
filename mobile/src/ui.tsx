@@ -70,6 +70,8 @@ const S = () =>
     card: {
       backgroundColor: c.card,
       borderColor: c.border,
+      // Liquid Glass: a bright rim on the top edge, like light catching glass.
+      ...(c.glass ? { borderTopColor: c.isLight ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.32)" } : {}),
       borderWidth: 1,
       borderRadius: radius.xl,
       padding: 16,

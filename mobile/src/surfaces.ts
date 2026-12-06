@@ -22,6 +22,13 @@ export const ACCENTS = [
 
 export const SURFACES = [
   {
+    id: "glass",
+    label: "Glass",
+    dot: "#7dd3fc",
+    dark: { bg: "#060a1c", card: "rgba(255, 255, 255, 0.075)", card2: "rgba(255, 255, 255, 0.12)", border: "rgba(255, 255, 255, 0.14)", borderStrong: "rgba(255, 255, 255, 0.26)" },
+    light: { bg: "#dbe7ff", card: "rgba(255, 255, 255, 0.58)", card2: "rgba(255, 255, 255, 0.78)", border: "rgba(30, 50, 110, 0.12)", borderStrong: "rgba(30, 50, 110, 0.22)" },
+  },
+  {
     id: "zinc",
     label: "Carbon",
     dot: "#71717a",
@@ -97,6 +104,7 @@ export const RADIUS_OPTIONS = [
 ] as const;
 
 export const THEME_PRESETS = [
+  { id: "liquid-glass", label: "Liquid Glass", dot: "#38bdf8", accent: "sky", surface: "glass", radius: "0.75rem" },
   { id: "vault-amber", label: "Vault Amber", dot: "#f59e0b", accent: "amber", surface: "zinc", radius: "0.5rem" },
   { id: "nexus-green", label: "Nexus Green", dot: "#22c55e", accent: "green", surface: "slate", radius: "0.5rem" },
   { id: "mono", label: "Mono", dot: "#e4e4e7", accent: "black", surface: "neutral", radius: "0.25rem" },

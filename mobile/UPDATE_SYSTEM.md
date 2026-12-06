@@ -1,40 +1,76 @@
-# SSE Vault update policy
+# SSE Vault update system
 
-SSE Vault uses two update classes:
+Two kinds of releases reach the Android app:
 
-- **OTA**: JavaScript/TypeScript application source and static assets only.
-- **Native APK**: Android/Kotlin plugins, Android manifest/configuration, permissions, Expo/native dependencies, build configuration, or any file not explicitly allowlisted for OTA.
+| | **OTA update** | **APK update** |
+|---|---|---|
+| What changes | JavaScript/TypeScript source, JSON, images/fonts (not the app icon/splash) | Anything else: new/updated native modules, permissions, plugins, `app.json` config, icon, Kotlin code |
+| Delivered by | EAS Update (Expo's hosting) | GitHub Releases + in-app APK installer |
+| User experience | Downloads silently; "Update downloaded, tap to restart"; applied automatically the next time the vault locks | "Update available" dialog, download, Android installer |
+| Workflow | **Publish OTA update (Android app)** | **Build SSE Vault native app (APK)** |
+| Git tag | `ota-vX.Y.Z` (pre-release, notes only) | `vX.Y.Z` (the release the APK checker reads) |
 
-The classifier in `scripts/classify-update.mjs` is intentionally conservative: unknown paths always require a full APK. This prevents a JavaScript-only update from being sent to a binary whose native runtime is incompatible.
+`mobile/scripts/classify-update.mjs` decides which one a change needs. It compares your code with the **last APK release tag** (the build users actually have), not with the previous commit.
 
-## Important deployment requirement
+## Versions
 
-The current updater downloads signed APKs from GitHub Releases. That mechanism is not an OTA engine. True OTA requires an `expo-updates` client embedded in the APK **and** a server implementing the Expo Updates protocol (manifest negotiation, runtime/platform filtering, immutable asset hosting, hashes, and rollback). GitHub Releases can remain the source of truth for published artifacts, while the existing Vercel backend can serve the protocol and proxy immutable release assets. Do not enable OTA publication until that server and a newly built native APK containing `expo-updates` have both been deployed and tested.
+- `expo.version` in `mobile/app.json` (and `mobile/package.json`): the **content version**. Bump it for **every** release, OTA or APK. It must equal the newest version in `CHANGELOG.md`.
+- `expo.runtimeVersion` in `mobile/app.json`: the **native compatibility version**. Bump it **only** when a release needs a new APK, and set it to that APK's version. An OTA bundle is only delivered to APKs with the same runtimeVersion.
+- The classifier fails the build (`--strict`) if native files changed but `runtimeVersion` was not bumped.
 
-Native changes must continue to publish a signed APK through the existing GitHub Actions workflow. OTA releases must use the exact runtime version embedded in compatible APKs. Never publish an OTA update that changes Kotlin/native code, permissions, Android manifest entries, or native dependencies.
+## Release steps
 
-## Release notes
+1. Add a section to the top of `CHANGELOG.md` (`## [x.y.z] - YYYY-MM-DD`, with `### Added/Changed/Fixed/Security` bullets).
+2. Set the same `x.y.z` in `mobile/app.json` and `mobile/package.json`. For an APK release also set `expo.runtimeVersion` to `x.y.z`.
+3. `node scripts/changelog.mjs generate` and commit (this refreshes the in-app **What's new** data for web and app).
+4. Deploy the web app first if the backend API changed.
+5. Publish:
+   - **Only JS changed** -> GitHub -> Actions -> **Publish OTA update (Android app)** -> Run workflow.
+   - **Native changed** -> publish a GitHub release tagged `vX.Y.Z` (or run **Build SSE Vault native app (APK)**).
 
-Write GitHub release descriptions in Markdown. The web download page and in-app update dialog render Markdown rather than showing raw Markdown syntax. Suggested structure:
+To see what the classifier thinks locally:
 
-```md
-## What's New
-- Added ...
-- Improved ...
-
-## Fixes
-- Fixed ...
-
-## Notes
-- ...
+```sh
+node mobile/scripts/classify-update.mjs        # prints OTA | NATIVE | NO_CHANGE, reasons on stderr
 ```
 
-## How releases reach users today (audit notes)
+## Release notes (`CHANGELOG.md` is the source of truth)
 
-1. Bump `mobile/app.json` `expo.version` (and `package.json`, `src/config.ts`) and publish a GitHub release tagged `vX.Y.Z`, **or** run the *Build SSE Vault native app (APK)* workflow (blank version = `app.json` version). The version must be **higher** than what users have installed, otherwise the app will not offer it.
-2. The workflow builds and signs the APK and attaches it to the release.
-3. The web backend (`/api/apk/latest`) reports the latest release; the app compares it with its installed version, downloads the APK (progress bar, size check, re-used if already downloaded) and opens Android's installer.
+Both workflows have a **notes_source** option:
 
-There is currently **no OTA channel**: `scripts/classify-update.mjs` is not called by any workflow and the app does not embed `expo-updates`. Every change (including JS-only) ships as a new APK. Features that need no new native module (such as swipe actions and the floating navigation) stay OTA-eligible for the day OTA is enabled.
+| Option | Result |
+|---|---|
+| `changelog` (default) | The `## [x.y.z]` section of `CHANGELOG.md` |
+| `changelog+generated` | The changelog section, followed by GitHub's auto-generated notes (PR titles / commits) |
+| `generated` | Only GitHub's auto-generated notes |
+| `custom` | The Markdown typed into `custom_notes` |
 
-Deploy order when the backend API changes (e.g. archive support): **deploy the web app first**, then publish the APK.
+The same section feeds the in-app update dialog (APK) and the **What's new** screen (web and app).
+If you publish a GitHub release by hand (release event) the `changelog` source is used; if the version has no section the workflow falls back to generated notes.
+
+## One-time OTA setup
+
+OTA stays **disabled** (the app behaves like before) until you do this:
+
+1. Create a free account at expo.dev and a project (`npx eas-cli login`, then `cd mobile && npx eas-cli init`). Note the **project id** (a UUID).
+2. In GitHub -> Settings -> Secrets and variables -> Actions add:
+   - variable (or secret) `EAS_PROJECT_ID` = the project id
+   - secret `EXPO_TOKEN` = an access token from expo.dev -> Account settings -> Access tokens
+3. Build and install **one APK that contains the OTA client** (this release, 2.5.0, is that APK). Only APKs built after step 2 receive OTA updates.
+4. From then on, JS-only releases use the OTA workflow.
+
+CI writes the project id into `app.json` inside the runner only (`mobile/scripts/configure-ota.mjs`); nothing secret is committed.
+
+## How the APK updater works
+
+1. The app asks `/api/apk/latest` (web backend) for the latest full GitHub release (pre-releases such as OTA records are ignored).
+2. If its version is higher than the installed APK's version it offers the update, downloads the APK (progress bar, size check, re-used if already downloaded) and opens Android's installer.
+3. Native Android signing must always use the same keystore.
+
+## Auto-lock (for reference)
+
+The vault locks only when the app/tab has been in the **background** for the chosen time (or is closed). The server's unlock session is a 12-hour safety ceiling, not the auto-lock timer.
+
+## Deploy order
+
+Backend/API changes first (Vercel), then the app release.

@@ -484,37 +484,80 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isVaultUnlocked]);
 
-  // Auto-lock on inactivity based on user's configured autoLockMinutes
+  // Auto-lock ONLY while the tab/app is in the background (or closed).
+  // While you are looking at the vault it never locks on its own, no matter how
+  // long you read or how little you click.
   useEffect(() => {
     if (!isVaultUnlocked) return;
-    const mins = pinStatus?.autoLockMinutes ?? 30;
-    if (mins <= 0) return;
+    const mins = pinStatus?.autoLockMinutes ?? 1;
+    if (mins <= 0) return; // "until browser closes": session cookie handles it
 
-    let idleTimer: number | null = null;
-    const resetTimer = () => {
-      if (idleTimer) window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => {
-        void lockVault();
-      }, mins * 60 * 1000);
+    let hiddenAt: number | null = null;
+    let timer: number | null = null;
+    const clear = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = null;
     };
 
-    resetTimer();
-    const events: Array<keyof WindowEventMap> = [
-      "pointerdown",
-      "keydown",
-      "scroll",
-      "touchstart",
-    ];
-    for (const ev of events) {
-      window.addEventListener(ev, resetTimer, { passive: true });
-    }
-    return () => {
-      if (idleTimer) window.clearTimeout(idleTimer);
-      for (const ev of events) {
-        window.removeEventListener(ev, resetTimer);
+    function onVisibility() {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        clear();
+        timer = window.setTimeout(() => void lockVault(), mins * 60 * 1000);
+        return;
       }
+      clear();
+      const away = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = null;
+      if (away >= mins * 60 * 1000) void lockVault();
+      else void refreshUser(); // re-sync with the server after being away
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clear();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [isVaultUnlocked, pinStatus?.autoLockMinutes, lockVault]);
+  }, [isVaultUnlocked, pinStatus?.autoLockMinutes, lockVault, refreshUser]);
+
+  // If the server ever reports "locked" (HTTP 423) while the vault looks
+  // unlocked, show the lock screen right away instead of failing silently on
+  // the next save.
+  const handleServerLocked = useCallback(() => {
+    setAllItems([]);
+    setSpotlightOpen(false);
+    setModal({ open: false, editingItem: null, lockedDomain: null, presetOAuthParent: null });
+    setImportExportModal({ open: false, tab: "import" });
+    setPinStatus((prev) => (prev && prev.unlocked ? { ...prev, unlocked: false } : prev));
+    showToast("Your vault session ended. Enter your PIN to continue.");
+  }, [showToast]);
+
+  useEffect(() => {
+    const original = window.fetch;
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      const res = await original(...args);
+      if (res.status === 423) {
+        try {
+          const input = args[0];
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.pathname
+                : input.url;
+          if (/\/api\/vault(\/|\?|$)/.test(url) && !/\/api\/vault\/pin/.test(url)) {
+            handleServerLocked();
+          }
+        } catch {
+          /* never break a request because of lock detection */
+        }
+      }
+      return res;
+    };
+    return () => {
+      window.fetch = original;
+    };
+  }, [handleServerLocked]);
 
   // Optional immediate lock when switching tabs or minimizing the app
   useEffect(() => {

@@ -105,14 +105,20 @@ export function verifySecurityAnswer(
   return verifyVaultPinHash(normalized, expectedHash, salt);
 }
 
+/** Hard ceiling for one unlocked session (12 hours), regardless of auto-lock setting. */
+export const UNLOCK_SESSION_MAX_MINUTES = 60 * 12;
+
 export function signPinUnlockToken(params: {
   userId: string;
   pinVersion: number;
   autoLockMinutes: number;
 }): { token: string; maxAgeSeconds?: number } {
-  const ttlMinutes =
-    params.autoLockMinutes > 0 ? params.autoLockMinutes : 60 * 12;
-  const exp = Date.now() + ttlMinutes * 60 * 1000;
+  // The auto-lock timer is enforced by the clients and only counts time the app
+  // (or browser tab) spends in the BACKGROUND. The token used to expire
+  // `autoLockMinutes` after unlocking, so the server silently started refusing
+  // requests (HTTP 423) while the user was still actively working. It now only
+  // carries a hard safety ceiling.
+  const exp = Date.now() + UNLOCK_SESSION_MAX_MINUTES * 60 * 1000;
 
   const payload = Buffer.from(
     JSON.stringify({
@@ -130,8 +136,8 @@ export function signPinUnlockToken(params: {
 
   return {
     token: `${payload}.${sig}`,
-    maxAgeSeconds:
-      params.autoLockMinutes > 0 ? params.autoLockMinutes * 60 : undefined,
+    // No maxAge => session cookie, so closing the browser still locks the vault.
+    maxAgeSeconds: undefined as number | undefined,
   };
 }
 

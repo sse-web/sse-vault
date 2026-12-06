@@ -22,6 +22,7 @@ import {
   Search,
   Settings,
   Smartphone,
+  Sparkles,
   Sun,
   Undo2,
   X,
@@ -33,6 +34,7 @@ import { VaultPinGate } from "@/components/VaultPinGate";
 import { SpotlightModal } from "@/components/SpotlightModal";
 import { AndroidAppBanner } from "@/components/AndroidAppBanner";
 import { FloatingNav } from "@/components/FloatingNav";
+import { WhatsNewModal, useWhatsNewAutoOpen } from "@/components/WhatsNew";
 import { ThemeCustomizer } from "@/components/ThemeCustomizer";
 import {
   DEFAULT_THEME_STATE,
@@ -67,6 +69,7 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
     snack,
     dismissSnack,
   } = useVault();
+  const [whatsNewOpen, setWhatsNewOpen] = useWhatsNewAutoOpen(isVaultUnlocked);
 
   const [theme, setTheme] = useState<ThemeState>(DEFAULT_THEME_STATE);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -338,6 +341,17 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
                           <Archive className="h-3.5 w-3.5 text-amber-500" />
                           Archive
                         </Link>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            setWhatsNewOpen(true);
+                          }}
+                          className="vault-text-secondary flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-amber-500/10"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                          What&apos;s new
+                        </button>
                         <Link
                           href="/vault/trash"
                           className="vault-text-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-amber-500/10"
@@ -414,7 +428,14 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Content — Strictly blocked behind 6-Digit PIN Gate on ALL /vault/* routes! */}
         <main className="vault-main-content mx-auto w-full max-w-6xl flex-1 min-w-0 px-3.5 pb-24 pt-5 sm:px-6 sm:pt-7 md:pb-10">
-          {mustShowPinGate ? <VaultPinGate /> : children}
+          {mustShowPinGate ? (
+            <VaultPinGate />
+          ) : (
+            // Re-keyed per route so every page change plays a short enter animation.
+            <div key={pathname} className="vault-page-enter">
+              {children}
+            </div>
+          )}
         </main>
       </div>
 
@@ -456,6 +477,8 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </footer>
+
+      <WhatsNewModal open={whatsNewOpen} onClose={() => setWhatsNewOpen(false)} />
 
       {/* Floating navigation pill (mobile + desktop) */}
       {isVaultUnlocked && (

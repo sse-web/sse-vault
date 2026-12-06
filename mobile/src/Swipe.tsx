@@ -65,6 +65,7 @@ export function SwipeableRow({
   const widthRef = useRef(0);
   const mountedRef = useRef(true);
   const [open, setOpen] = useState(false);
+  const [rowW, setRowW] = useState(0);
 
   // Always read the latest props from inside the (memoised) PanResponder.
   const latest = useRef({ canArchive, canDelete, onArchive, onDelete });
@@ -193,8 +194,11 @@ export function SwipeableRow({
     return <View style={style}>{children}</View>;
   }
 
-  const leftOpacity = x.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: "clamp" });
-  const rightOpacity = x.interpolate({ inputRange: [-1, 0], outputRange: [1, 0], extrapolate: "clamp" });
+  // The action layers slide in WITH the row (their inner edge follows the card's edge),
+  // so they never show through translucent glass cards.
+  const W = Math.max(rowW, 1);
+  const leftTx = x.interpolate({ inputRange: [0, W], outputRange: [-W, 0], extrapolate: "clamp" });
+  const rightTx = x.interpolate({ inputRange: [-W, 0], outputRange: [0, W], extrapolate: "clamp" });
   const r = borderRadius ?? radius.xl;
 
   return (
@@ -202,6 +206,7 @@ export function SwipeableRow({
       style={[{ borderRadius: r, overflow: "hidden" }, style]}
       onLayout={(e) => {
         widthRef.current = e.nativeEvent.layout.width;
+        setRowW(e.nativeEvent.layout.width);
       }}
     >
       {canArchive && (
@@ -209,7 +214,7 @@ export function SwipeableRow({
           pointerEvents="box-none"
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: c.accent, opacity: leftOpacity, justifyContent: "center" },
+            { backgroundColor: c.accent, transform: [{ translateX: leftTx }], justifyContent: "center", alignItems: "flex-end" },
           ]}
         >
           <Pressable
@@ -228,7 +233,7 @@ export function SwipeableRow({
           pointerEvents="box-none"
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: c.danger, opacity: rightOpacity, alignItems: "flex-end" },
+            { backgroundColor: c.danger, transform: [{ translateX: rightTx }], justifyContent: "center", alignItems: "flex-start" },
           ]}
         >
           <Pressable

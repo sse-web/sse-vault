@@ -8,7 +8,7 @@ import { c } from "../theme";
 export default function SignIn() {
   const { signIn, busy, error } = useAuth();
   return (
-    <View style={{ flex: 1, backgroundColor: c.bg, padding: 28, justifyContent: "center" }}>
+    <View style={{ flex: 1, backgroundColor: c.glass ? "transparent" : c.bg, padding: 28, justifyContent: "center" }}>
       <View style={{ alignItems: "center", marginBottom: 40 }}>
         <View style={{ width: 88, height: 88, borderRadius: 26, backgroundColor: c.accent + "22",
           alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
