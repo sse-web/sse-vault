@@ -1,198 +1,242 @@
-name: SSE Vault Update (OTA or Native APK)
+name: SSE Vault App Update & Release
 
 on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Native APK version (x.y.z); blank uses mobile/app.json"
+        description: "Native release version (x.y.z). Blank uses mobile/app.json."
         required: false
         type: string
       notes_source:
-        description: "Release notes source"
+        description: "Release notes source (native releases and OTA records)"
         required: false
         type: choice
         default: changelog
-        options: [changelog, changelog+generated, generated, custom]
+        options:
+          - changelog
+          - changelog+generated
+          - generated
+          - custom
       custom_notes:
-        description: "Markdown notes when notes_source is custom"
+        description: "Markdown notes, used only when notes_source = custom"
         required: false
         type: string
       base_ref:
-        description: "Optional commit SHA/tag your installed APK was built from"
+        description: "Optional commit SHA/tag of the installed APK; blank uses classifier default"
         required: false
         type: string
       channel:
-        description: "OTA channel matching the installed APK"
+        description: "OTA channel matching the installed app"
         required: false
         type: string
         default: production
-  release:
-    types: [published]
 
 permissions:
   contents: write
+
+concurrency:
+  group: sse-vault-app-update-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+  EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
 
 jobs:
   classify:
     name: Classify update type
     runs-on: ubuntu-latest
     outputs:
-      type: ${{ steps.classify.outputs.type || steps.release_path.outputs.type }}
-      reasons: ${{ steps.classify.outputs.reasons || steps.release_path.outputs.reasons }}
+      type: ${{ steps.classify.outputs.type }}
+      reasons: ${{ steps.classify.outputs.reasons }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "20.18.0"
-      - name: Use native path for published releases
-        if: github.event_name == 'release'
-        id: release_path
-        run: |
-          echo "type=NATIVE" >> "$GITHUB_OUTPUT"
-          echo "reasons=Published GitHub release" >> "$GITHUB_OUTPUT"
-      - name: Validate changelog and classify changes
-        if: github.event_name == 'workflow_dispatch'
+          node-version: "22"
+
+      - name: Validate mobile changelog
+        run: node scripts/changelog.mjs check --mobile
+
+      - name: Classify changes since the last native release
         id: classify
         env:
           BASE_REF: ${{ inputs.base_ref }}
+        shell: bash
         run: |
           set -euo pipefail
-          node scripts/changelog.mjs check --mobile
-          args=(--github-output --strict)
-          if [[ -n "${BASE_REF:-}" ]]; then args+=(--base "$BASE_REF"); fi
-          node mobile/scripts/classify-update.mjs "${args[@]}"
+          if [[ -n "${BASE_REF:-}" ]]; then
+            node mobile/scripts/classify-update.mjs --github-output --base "$BASE_REF"
+          else
+            node mobile/scripts/classify-update.mjs --github-output
+          fi
+          echo "Detected update type: $(grep '^type=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-)"
 
-  ota:
-    name: OTA Update
+  ota_update:
+    name: Publish OTA update
+    runs-on: ubuntu-latest
     needs: classify
     if: needs.classify.outputs.type == 'OTA'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ota-update
-      cancel-in-progress: false
     env:
-      EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      OTA_CHANNEL: ${{ inputs.channel || 'production' }}
+      OTA_CHANNEL: ${{ inputs.channel }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "20.18.0"
-      - name: Check required secrets
+          node-version: "22"
+
+      - name: Validate EAS credentials
         run: |
-          : "${EXPO_TOKEN:?Missing EXPO_TOKEN secret}"
-          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID variable/secret}"
-      - name: Install dependencies
+          : "${EXPO_TOKEN:?Missing EXPO_TOKEN repository secret}"
+          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID repository variable/secret}"
+
+      - name: Install mobile dependencies
         working-directory: mobile
         run: |
           npm install --no-audit --no-fund
           npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
           npx expo install expo-updates expo-blur
+
       - name: Type-check (warnings only)
         working-directory: mobile
         continue-on-error: true
         run: npx tsc --noEmit
+
       - name: Configure OTA
         working-directory: mobile
         run: node scripts/configure-ota.mjs --require
-      - name: Read version
-        id: ver
+
+      - name: Read app version and runtime
+        id: version
         working-directory: mobile
         run: |
           echo "version=$(node -p "require('./app.json').expo.version")" >> "$GITHUB_OUTPUT"
           echo "runtime=$(node -p "require('./app.json').expo.runtimeVersion")" >> "$GITHUB_OUTPUT"
+
       - name: Publish update to EAS
         working-directory: mobile
         env:
-          MESSAGE: "v${{ steps.ver.outputs.version }} (runtime ${{ steps.ver.outputs.runtime }})"
+          MESSAGE: "v${{ steps.version.outputs.version }} (runtime ${{ steps.version.outputs.runtime }})"
         run: npx --yes eas-cli@latest update --channel "$OTA_CHANNEL" --message "$MESSAGE" --non-interactive
-      - name: Build release notes
+
+      - name: Prepare OTA release notes
         id: notes
         shell: bash
         env:
-          NOTES_SOURCE: ${{ inputs.notes_source || 'changelog' }}
+          NOTES_SOURCE: ${{ inputs.notes_source }}
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
-          VERSION_NAME: ${{ steps.ver.outputs.version }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           SRC="${NOTES_SOURCE:-changelog}"
           HAVE=false; GEN=false
           case "$SRC" in
-            changelog|changelog+generated) node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; HAVE=true ;;
-            custom) printf '%s\\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
+            changelog|changelog+generated)
+              if node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; then HAVE=true
+              else echo "::error::No CHANGELOG section found for $VERSION_NAME"; exit 1; fi ;;
+            custom) printf '%s\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
             generated) ;;
             *) echo "Unknown notes_source: $SRC"; exit 1 ;;
           esac
-          if [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]]; then GEN=true; fi
+          [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]] && GEN=true
           if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
           echo "generate=$GEN" >> "$GITHUB_OUTPUT"
-      - name: Record OTA release
+
+      - name: Record OTA update (prerelease; does not replace native latest)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ota-v${{ steps.ver.outputs.version }}
-          name: SSE Vault ${{ steps.ver.outputs.version }} (OTA)
+          tag_name: ota-v${{ steps.version.outputs.version }}-${{ github.run_number }}
+          name: SSE Vault ${{ steps.version.outputs.version }} (OTA #${{ github.run_number }})
           prerelease: true
           make_latest: false
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
 
-  native:
-    name: Build Native APK
-    needs: classify
-    if: needs.classify.outputs.type != 'OTA'
+  native_release:
+    name: Build Android, then iOS, then publish release
     runs-on: ubuntu-latest
+    needs: classify
+    if: needs.classify.outputs.type == 'NATIVE'
+    defaults:
+      run:
+        working-directory: mobile
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-    defaults:
-      run:
-        working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "20.18.0"
-      - uses: actions/setup-java@v4
+          node-version: "22"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install dependencies
+
+      - name: Validate native release version
+        id: version
+        working-directory: .
+        env:
+          REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/changelog.mjs check --mobile
+          APP_VERSION="$(node -p "require('./mobile/app.json').expo.version")"
+          VERSION_NAME="${REQUESTED_VERSION_NAME:-$APP_VERSION}"
+          [[ "$VERSION_NAME" == "$APP_VERSION" ]] || { echo "Requested version $VERSION_NAME does not match mobile/app.json ($APP_VERSION). Update app.json and CHANGELOG.md first."; exit 1; }
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION_NAME"; exit 1; }
+          echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Install mobile dependencies
         run: |
           npm install --no-audit --no-fund
+          # Keep the Expo SDK 52 native module versions used by this project.
           npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
           npx expo install expo-updates expo-blur
           npm ls expo expo-font expo-modules-core expo-asset || true
+          echo "Packages using the SDK 53+ gradle plugin (should be none):"
           grep -l "expo-module-gradle-plugin" node_modules/*/android/build.gradle || true
+
       - name: Type-check (warnings only)
         continue-on-error: true
         run: npx tsc --noEmit
-      - name: Configure OTA (optional)
+
+      - name: Configure OTA metadata for the native binary
         env:
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
         run: node scripts/configure-ota.mjs
-      - name: Generate native Android project
+
+      # ANDROID IS BUILT FIRST. Any failure stops this job before iOS starts.
+      - name: Generate Android native project
         run: npx expo prebuild --platform android --no-install
-      - name: Version and signing
-        shell: bash
+
+      - name: Configure Android signing and version
+        working-directory: mobile
         env:
-          REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then VERSION_NAME="${GITHUB_REF_NAME#v}";
-          elif [[ -n "${REQUESTED_VERSION_NAME:-}" ]]; then VERSION_NAME="$REQUESTED_VERSION_NAME";
-          else VERSION_NAME="$(node -p "require('./app.json').expo.version")"; fi
-          APP_JSON_VERSION="$(node -p "require('./app.json').expo.version")"
-          [[ "$VERSION_NAME" == "$APP_JSON_VERSION" ]] || { echo "Version $VERSION_NAME does not match mobile/app.json ($APP_JSON_VERSION)."; exit 1; }
-          [[ "$VERSION_NAME" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Bad version: $VERSION_NAME"; exit 1; }
           : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
           : "${ANDROID_KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD secret}"
           : "${ANDROID_KEY_ALIAS:?Missing ANDROID_KEY_ALIAS secret}"
@@ -200,6 +244,7 @@ jobs:
           mkdir -p android/app/keystore
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/keystore/sse-vault-release.jks
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER)) VERSION_NAME="$VERSION_NAME" python3 - <<'PY'
+          import os
           from pathlib import Path
           p = Path("android/app/build.gradle")
           s = p.read_text()
@@ -220,28 +265,72 @@ jobs:
                   versionName System.getenv("VERSION_NAME")
               }
               buildTypes {
-                  release { signingConfig signingConfigs.release }
+                  release {
+                      signingConfig signingConfigs.release
+                  }
               }
           }
           '''
           p.write_text(s)
           PY
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-      - name: Build release APK
+
+      - name: Build signed Android APK
         working-directory: mobile/android
         run: ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
-      - name: Rename APK
+
+      - name: Collect Android APK
+        working-directory: mobile
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
-          mkdir -p ../release-output
-          cp android/app/build/outputs/apk/release/app-release.apk "../release-output/SSE-Vault-${VERSION_NAME}.apk"
-      - name: Build release notes
+          set -euo pipefail
+          mkdir -p release-output
+          cp android/app/build/outputs/apk/release/app-release.apk "release-output/SSE-Vault-${VERSION_NAME}.apk"
+
+      # This step starts only after the Android APK has built and been collected.
+      # EAS performs the iOS Xcode build on its macOS build workers.
+      - name: Validate EAS iOS build access
+        working-directory: .
+        run: |
+          : "${EXPO_TOKEN:?Missing EXPO_TOKEN repository secret}"
+          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID repository variable/secret}"
+          test -f eas.json || { echo "::error::Missing root eas.json; configure an iOS production build profile."; exit 1; }
+
+      - name: Build signed iOS IPA with EAS (production profile)
+        working-directory: .
+        run: npx --yes eas-cli@latest build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ steps.version.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
+
+      - name: Download the iOS IPA from this commit's successful EAS build
+        working-directory: .
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npx --yes eas-cli@latest build:list --platform ios --status finished --limit 10 --git-commit-hash "$GITHUB_SHA" --json --non-interactive > /tmp/eas-ios-builds.json
+          IOS_BUILD_ID="$(node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync("/tmp/eas-ios-builds.json", "utf8");
+            const parsed = JSON.parse(raw);
+            const builds = Array.isArray(parsed) ? parsed : (parsed.builds || parsed.data || []);
+            const build = builds.find((item) => item.status === "FINISHED" || item.status === "finished") || builds[0];
+            if (!build?.id) throw new Error("Could not find a completed iOS EAS build for this commit.");
+            process.stdout.write(build.id);
+          ')"
+          npx --yes eas-cli@latest build:download --build-id "$IOS_BUILD_ID" --non-interactive
+          IPA_PATH="$(find . -maxdepth 2 -type f -name '*.ipa' -print -quit)"
+          if [[ -z "$IPA_PATH" ]]; then echo "::error::EAS build download completed but no .ipa file was found."; exit 1; fi
+          mkdir -p mobile/release-output
+          cp "$IPA_PATH" "mobile/release-output/SSE-Vault-${VERSION_NAME}.ipa"
+
+      - name: Prepare native release notes
         id: notes
         working-directory: .
         shell: bash
         env:
-          NOTES_SOURCE: ${{ inputs.notes_source || 'changelog' }}
+          NOTES_SOURCE: ${{ inputs.notes_source }}
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           SRC="${NOTES_SOURCE:-changelog}"
@@ -249,27 +338,35 @@ jobs:
           case "$SRC" in
             changelog|changelog+generated)
               if node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; then HAVE=true
-              elif [[ "$GITHUB_EVENT_NAME" == "release" ]]; then echo "::warning::No CHANGELOG section for $VERSION_NAME; using generated notes."; GEN=true
+              elif [[ "$GITHUB_EVENT_NAME" == "release" ]]; then echo "::warning::No CHANGELOG section for $VERSION_NAME; generated notes will be used."; GEN=true
               else exit 1; fi ;;
-            custom) printf '%s\\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
+            custom) printf '%s\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
             generated) ;;
             *) echo "Unknown notes_source: $SRC"; exit 1 ;;
           esac
-          if [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]]; then GEN=true; fi
+          [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]] && GEN=true
           if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
           echo "generate=$GEN" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload Android and iOS artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: SSE-Vault-native-${{ github.run_number }}
-          path: mobile/release-output/SSE-Vault-${{ env.VERSION_NAME }}.apk
+          name: SSE-Vault-Android-iOS-${{ github.run_number }}
+          path: |
+            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
+            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.ipa
           if-no-files-found: error
           retention-days: 90
-      - name: Publish GitHub release (powers in-app update notices)
+
+      # This is intentionally last: it runs only if Android and iOS both succeeded.
+      - name: Publish combined GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VERSION_NAME }}
-          name: SSE Vault ${{ env.VERSION_NAME }}
-          files: mobile/release-output/SSE-Vault-${{ env.VERSION_NAME }}.apk
+          tag_name: v${{ steps.version.outputs.version }}
+          name: SSE Vault ${{ steps.version.outputs.version }}
+          files: |
+            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
+            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.ipa
           fail_on_unmatched_files: true
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
