@@ -303,7 +303,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (res.pinStatus) setPinStatus(res.pinStatus);
     if (res.pinToken) {
       tokens.pin = res.pinToken;
-      await SecureStore.setItemAsync(K_PIN, res.pinToken).catch(() => {});
     }
   };
 

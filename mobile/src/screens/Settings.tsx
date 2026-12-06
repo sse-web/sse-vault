@@ -24,6 +24,7 @@ import { WhatsNewModal } from "../WhatsNew";
 import { LATEST_VERSION } from "../changelog.generated";
 import { useUpdater } from "../Update";
 import { useOta } from "../ota";
+import * as Application from "expo-application";
 import { ThemeCustomizerCard } from "../ThemeCustomizerCard";
 import {
   Button,
@@ -480,6 +481,11 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
 
         <SectionTitle>About</SectionTitle>
         <Card style={{ padding: 0 }}>
+          <SettingsRow
+            icon="information-circle-outline"
+            title={`SSE Vault ${LATEST_VERSION}`}
+            subtitle={`App build ${Application.nativeApplicationVersion ?? "?"} · ${ota.info.embedded ? "built-in bundle" : "updated over the air"}`}
+          />
           <SettingsRow
             icon="cloud-download-outline"
             title="Instant updates"
