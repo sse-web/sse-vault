@@ -162,14 +162,14 @@ jobs:
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
 
-  native_release:
-    name: Build Android, then iOS, then publish release
+
+  android_build:
+    name: Build Android APK
     runs-on: ubuntu-latest
     needs: classify
     if: needs.classify.outputs.type == 'NATIVE'
-    defaults:
-      run:
-        working-directory: mobile
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -194,7 +194,6 @@ jobs:
 
       - name: Validate native release version
         id: version
-        working-directory: .
         env:
           REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
         shell: bash
@@ -208,9 +207,10 @@ jobs:
           echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Install mobile dependencies
+        working-directory: mobile
         run: |
           npm install --no-audit --no-fund
-          # Keep the Expo SDK 52 native module versions used by this project.
+          # Preserve the Expo SDK 52 native module versions from the existing workflow.
           npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
           npx expo install expo-updates expo-blur
           npm ls expo expo-font expo-modules-core expo-asset || true
@@ -218,16 +218,18 @@ jobs:
           grep -l "expo-module-gradle-plugin" node_modules/*/android/build.gradle || true
 
       - name: Type-check (warnings only)
+        working-directory: mobile
         continue-on-error: true
         run: npx tsc --noEmit
 
-      - name: Configure OTA metadata for the native binary
+      - name: Configure OTA metadata for native binary
+        working-directory: mobile
         env:
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
         run: node scripts/configure-ota.mjs
 
-      # ANDROID IS BUILT FIRST. Any failure stops this job before iOS starts.
       - name: Generate Android native project
+        working-directory: mobile
         run: npx expo prebuild --platform android --no-install
 
       - name: Configure Android signing and version
@@ -243,7 +245,7 @@ jobs:
           : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD secret}"
           mkdir -p android/app/keystore
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/keystore/sse-vault-release.jks
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER)) VERSION_NAME="$VERSION_NAME" python3 - <<'PY'
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER)) VERSION_NAME="$VERSION_NAME" python3 - <<'PYCODE'
           import os
           from pathlib import Path
           p = Path("android/app/build.gradle")
@@ -272,7 +274,7 @@ jobs:
           }
           '''
           p.write_text(s)
-          PY
+          PYCODE
 
       - name: Build signed Android APK
         working-directory: mobile/android
@@ -287,50 +289,116 @@ jobs:
           mkdir -p release-output
           cp android/app/build/outputs/apk/release/app-release.apk "release-output/SSE-Vault-${VERSION_NAME}.apk"
 
-      # This step starts only after the Android APK has built and been collected.
-      # EAS performs the iOS Xcode build on its macOS build workers.
-      - name: Validate EAS iOS build access
-        working-directory: .
-        run: |
-          : "${EXPO_TOKEN:?Missing EXPO_TOKEN repository secret}"
-          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID repository variable/secret}"
-          test -f eas.json || { echo "::error::Missing root eas.json; configure an iOS production build profile."; exit 1; }
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SSE-Vault-Android-${{ github.run_number }}
+          path: mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
+          if-no-files-found: error
+          retention-days: 90
 
-      - name: Build signed iOS IPA with EAS (production profile)
-        working-directory: .
-        run: npx --yes eas-cli@latest build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ steps.version.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
+  ios_build:
+    name: Build iOS IPA
+    runs-on: ubuntu-latest
+    needs: android_build
+    if: needs.android_build.result == 'success'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Download the iOS IPA from this commit's successful EAS build
-        working-directory: .
-        shell: bash
-        env:
-          VERSION_NAME: ${{ steps.version.outputs.version }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate EAS iOS build configuration
+        working-directory: mobile
         run: |
           set -euo pipefail
-          npx --yes eas-cli@latest build:list --platform ios --status finished --limit 10 --git-commit-hash "$GITHUB_SHA" --json --non-interactive > /tmp/eas-ios-builds.json
+          : "${EXPO_TOKEN:?Missing EXPO_TOKEN repository secret}"
+          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID repository variable/secret}"
+          test -f eas.json || { echo "::error::Missing mobile/eas.json; add a production iOS build profile."; exit 1; }
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+
+      # This job starts only after the separate Android job has succeeded.
+      # EAS performs the actual Xcode build on its macOS cloud workers.
+      - name: Build signed iOS IPA with EAS
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+        run: npx --yes eas-cli@latest build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ needs.android_build.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
+
+      - name: Download IPA from completed EAS build
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes eas-cli@latest build:list --platform ios --status finished --limit 10 --git-commit-hash "$GITHUB_SHA" --json --non-interactive > "$RUNNER_TEMP/eas-ios-builds.json"
           IOS_BUILD_ID="$(node -e '
             const fs = require("fs");
-            const raw = fs.readFileSync("/tmp/eas-ios-builds.json", "utf8");
-            const parsed = JSON.parse(raw);
+            const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const builds = Array.isArray(parsed) ? parsed : (parsed.builds || parsed.data || []);
-            const build = builds.find((item) => item.status === "FINISHED" || item.status === "finished") || builds[0];
-            if (!build?.id) throw new Error("Could not find a completed iOS EAS build for this commit.");
+            const build = builds.find((item) => item.status === "FINISHED" || item.status === "finished");
+            if (!build?.id) throw new Error("No completed iOS EAS build found for this commit.");
             process.stdout.write(build.id);
-          ')"
+          ' "$RUNNER_TEMP/eas-ios-builds.json")"
           npx --yes eas-cli@latest build:download --build-id "$IOS_BUILD_ID" --non-interactive
-          IPA_PATH="$(find . -maxdepth 2 -type f -name '*.ipa' -print -quit)"
-          if [[ -z "$IPA_PATH" ]]; then echo "::error::EAS build download completed but no .ipa file was found."; exit 1; fi
-          mkdir -p mobile/release-output
-          cp "$IPA_PATH" "mobile/release-output/SSE-Vault-${VERSION_NAME}.ipa"
+          IPA_PATH="$(find . -maxdepth 3 -type f -name '*.ipa' -print -quit)"
+          [[ -n "$IPA_PATH" ]] || { echo "::error::No IPA file was downloaded."; exit 1; }
+          mkdir -p release-output
+          cp "$IPA_PATH" "release-output/SSE-Vault-${VERSION_NAME}.ipa"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SSE-Vault-iOS-${{ github.run_number }}
+          path: mobile/release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+  publish_release:
+    name: Publish combined Android + iOS release
+    runs-on: ubuntu-latest
+    needs: [android_build, ios_build]
+    if: needs.android_build.result == 'success' && needs.ios_build.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: SSE-Vault-Android-${{ github.run_number }}
+          path: release-output
+
+      - name: Download iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: SSE-Vault-iOS-${{ github.run_number }}
+          path: release-output
 
       - name: Prepare native release notes
         id: notes
-        working-directory: .
         shell: bash
         env:
           NOTES_SOURCE: ${{ inputs.notes_source }}
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
-          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_NAME: ${{ needs.android_build.outputs.version }}
         run: |
           set -euo pipefail
           SRC="${NOTES_SOURCE:-changelog}"
@@ -338,8 +406,7 @@ jobs:
           case "$SRC" in
             changelog|changelog+generated)
               if node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; then HAVE=true
-              elif [[ "$GITHUB_EVENT_NAME" == "release" ]]; then echo "::warning::No CHANGELOG section for $VERSION_NAME; generated notes will be used."; GEN=true
-              else exit 1; fi ;;
+              else echo "::error::No CHANGELOG section found for $VERSION_NAME"; exit 1; fi ;;
             custom) printf '%s\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
             generated) ;;
             *) echo "Unknown notes_source: $SRC"; exit 1 ;;
@@ -348,25 +415,22 @@ jobs:
           if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
           echo "generate=$GEN" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Android and iOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: SSE-Vault-Android-iOS-${{ github.run_number }}
-          path: |
-            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
-            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.ipa
-          if-no-files-found: error
-          retention-days: 90
+      - name: Verify both release files exist
+        env:
+          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s "release-output/SSE-Vault-${VERSION_NAME}.apk"
+          test -s "release-output/SSE-Vault-${VERSION_NAME}.ipa"
 
-      # This is intentionally last: it runs only if Android and iOS both succeeded.
-      - name: Publish combined GitHub release
+      - name: Publish GitHub release with Android APK and iOS IPA
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: SSE Vault ${{ steps.version.outputs.version }}
+          tag_name: v${{ needs.android_build.outputs.version }}
+          name: SSE Vault ${{ needs.android_build.outputs.version }}
           files: |
-            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
-            mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.ipa
+            release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.apk
+            release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.ipa
           fail_on_unmatched_files: true
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
