@@ -406,8 +406,8 @@ export default function VaultSettingsPage() {
       if (j.pinStatus) setPinStatus(j.pinStatus);
       showToast(
         minutes === 0
-          ? "Auto-lock set to browser session."
-          : `Vault will auto-lock after ${minutes} minutes.`
+          ? "Vault will only lock when you close the browser."
+          : `Vault will lock after ${minutes} min in the background.`
       );
     }
   }
@@ -542,7 +542,9 @@ export default function VaultSettingsPage() {
               Auto-Lock Timer
             </div>
             <p className="vault-text-muted text-[11px]">
-              Automatically require your 6-digit PIN again after this duration.
+              Require your PIN again after the tab or app has been in the
+              background for this long. The vault never locks while you are
+              actively using it.
             </p>
           </div>
           <select
@@ -555,7 +557,7 @@ export default function VaultSettingsPage() {
             <option value={15}>15 Minutes</option>
             <option value={30}>30 Minutes</option>
             <option value={60}>1 Hour</option>
-            <option value={0}>Until Browser Closes</option>
+            <option value={0}>Only when browser closes</option>
           </select>
         </div>
 

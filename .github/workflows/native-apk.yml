@@ -7,8 +7,18 @@ on:
         description: "Version name (x.y.z). Leave blank to use the version in mobile/app.json."
         required: false
         type: string
-      release_notes:
-        description: "Release notes in Markdown, shown in the in-app update dialog. Blank = auto-generated."
+      notes_source:
+        description: "Where the release notes come from"
+        required: false
+        type: choice
+        default: changelog
+        options:
+          - changelog            # section of CHANGELOG.md for this version (default)
+          - changelog+generated  # CHANGELOG.md section, then GitHub's auto-generated notes below it
+          - generated            # only GitHub's auto-generated notes (PR titles / commits)
+          - custom               # the text in "custom_notes"
+      custom_notes:
+        description: "Markdown notes, used only when notes_source = custom"
         required: false
         type: string
   release:
@@ -32,6 +42,8 @@ jobs:
         working-directory: mobile
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags are needed to find the last APK release
 
       - uses: actions/setup-node@v4
         with:
@@ -42,11 +54,22 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Validate changelog and plan (OTA or APK?)
+        id: plan
+        working-directory: .
+        run: |
+          set -euo pipefail
+          node scripts/changelog.mjs check --mobile
+          # Fails only if native files changed but expo.runtimeVersion was not bumped.
+          node mobile/scripts/classify-update.mjs --github-output --strict
+
       - name: Install dependencies
         run: |
           npm install --no-audit --no-fund
           # Force the Expo SDK 52 versions of the native modules (npm otherwise pulls newer ones).
           npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
+          # Align expo-updates / expo-blur with the exact Expo SDK 52 versions.
+          npx expo install expo-updates expo-blur
           npm ls expo expo-font expo-modules-core expo-asset || true
           echo "Packages using the SDK 53+ gradle plugin (should be none):"
           grep -l "expo-module-gradle-plugin" node_modules/*/android/build.gradle || true
@@ -54,6 +77,11 @@ jobs:
       - name: Type-check (warnings only)
         continue-on-error: true
         run: npx tsc --noEmit
+
+      - name: Configure OTA (optional)
+        env:
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+        run: node scripts/configure-ota.mjs
 
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install
@@ -68,6 +96,8 @@ jobs:
           elif [[ -n "$REQUESTED_VERSION_NAME" ]]; then VERSION_NAME="$REQUESTED_VERSION_NAME";
           else VERSION_NAME="$(node -p "require('./app.json').expo.version")"; fi
           # The app only offers an update when this is HIGHER than the installed version.
+          APP_JSON_VERSION="$(node -p "require('./app.json').expo.version")"
+          [[ "$VERSION_NAME" == "$APP_JSON_VERSION" ]] || { echo "Version $VERSION_NAME does not match mobile/app.json ($APP_JSON_VERSION) and the CHANGELOG. Bump app.json and CHANGELOG.md first."; exit 1; }
           [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version: $VERSION_NAME"; exit 1; }
 
           : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
@@ -121,6 +151,31 @@ jobs:
           mkdir -p ../release-output
           cp android/app/build/outputs/apk/release/app-release.apk "../release-output/SSE-Vault-${VERSION_NAME}.apk"
 
+      - name: Build release notes
+        id: notes
+        working-directory: .
+        shell: bash
+        env:
+          NOTES_SOURCE: ${{ inputs.notes_source }}
+          CUSTOM_NOTES: ${{ inputs.custom_notes }}
+        run: |
+          set -euo pipefail
+          SRC="${NOTES_SOURCE:-changelog}"
+          HAVE=false; GEN=false
+          case "$SRC" in
+            changelog|changelog+generated)
+              if node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; then HAVE=true
+              elif [[ "$GITHUB_EVENT_NAME" == "release" ]]; then echo "::warning::No CHANGELOG section for $VERSION_NAME, using generated notes."; GEN=true
+              else exit 1; fi ;;
+            custom)
+              printf '%s\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
+            generated) ;;
+            *) echo "Unknown notes_source: $SRC"; exit 1 ;;
+          esac
+          if [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]]; then GEN=true; fi
+          if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
+          echo "generate=$GEN" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v4
         with:
           name: SSE-Vault-native-${{ github.run_number }}
@@ -135,8 +190,7 @@ jobs:
           name: SSE Vault ${{ env.VERSION_NAME }}
           files: release-output/SSE-Vault-${{ env.VERSION_NAME }}.apk
           fail_on_unmatched_files: true
-          generate_release_notes: ${{ github.event_name != 'release' && inputs.release_notes == '' }}
+          # Notes come from CHANGELOG.md (default) and/or GitHub's generated notes, see "Build release notes".
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate }}
           make_latest: true
-          # Keep notes you wrote by hand on a published release (release event);
-          # for manual runs use the release_notes input, else auto-generate.
-          body: ${{ inputs.release_notes }}

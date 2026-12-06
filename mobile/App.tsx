@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from "react";
-import { ActivityIndicator, BackHandler, Keyboard, Pressable, Text, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Animated, BackHandler, Keyboard, Pressable, Text, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import * as ScreenCapture from "expo-screen-capture";
 import { PrefsProvider, usePrefs } from "./src/prefs";
 import { UpdateModal, UpdateRunningBar, UpdaterProvider } from "./src/Update";
+import { OtaBanner, OtaProvider } from "./src/ota";
+import { Enter } from "./src/anim";
+import { GlassBackground, GlassBlur } from "./src/glass";
 import { AuthProvider, useAuth } from "./src/auth";
 import { VaultProvider, useVault } from "./src/vault";
 import { c } from "./src/theme";
@@ -21,6 +24,7 @@ import Import from "./src/screens/Import";
 import Settings from "./src/screens/Settings";
 import Trash from "./src/screens/Trash";
 import Archive from "./src/screens/Archive";
+import { WhatsNewModal, useWhatsNewAutoOpen } from "./src/WhatsNew";
 
 type Tab = "vault" | "auth" | "security" | "settings";
 type Overlay =
@@ -104,31 +108,9 @@ function FloatingTabBar({
   }, []);
   if (kbd) return null; // never sit on top of the keyboard
 
-  const item = (t: TabDef) => {
-    const on = active === t.id;
-    return (
-      <Pressable
-        key={t.id}
-        onPress={() => onChange(t.id)}
-        accessibilityRole="button"
-        accessibilityLabel={t.label}
-        accessibilityState={{ selected: on }}
-        style={{
-          flex: 1,
-          alignItems: "center",
-          justifyContent: "center",
-          paddingVertical: 7,
-          borderRadius: 999,
-          backgroundColor: on ? c.accentSoft : "transparent",
-        }}
-      >
-        <Ionicons name={t.icon} size={21} color={on ? c.accent : c.faint} />
-        <Text style={{ color: on ? c.accent : c.faint, fontSize: 10, fontWeight: "700", marginTop: 1 }}>
-          {t.label}
-        </Text>
-      </Pressable>
-    );
-  };
+  const item = (t: TabDef) => (
+    <TabItem key={t.id} tab={t} on={active === t.id} onPress={() => onChange(t.id)} />
+  );
 
   return (
     <View
@@ -145,6 +127,7 @@ function FloatingTabBar({
           backgroundColor: c.card,
           borderWidth: 1,
           borderColor: c.borderStrong,
+          overflow: "hidden",
           elevation: 14,
           shadowColor: "#000",
           shadowOpacity: 0.35,
@@ -152,6 +135,7 @@ function FloatingTabBar({
           shadowOffset: { width: 0, height: 6 },
         }}
       >
+        <GlassBlur intensity={75} />
         {item(tabs[0])}
         {item(tabs[1])}
         <Pressable
@@ -179,10 +163,58 @@ function FloatingTabBar({
   );
 }
 
+/** One tab: the highlight pill fades in and the icon springs when selected. */
+function TabItem({ tab, on, onPress }: { tab: TabDef; on: boolean; onPress: () => void }) {
+  const a = useRef(new Animated.Value(on ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.spring(a, { toValue: on ? 1 : 0, useNativeDriver: true, speed: 18, bounciness: 9 }).start();
+  }, [on, a]);
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={tab.label}
+      accessibilityState={{ selected: on }}
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 7 }}
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: 2,
+          right: 2,
+          borderRadius: 999,
+          backgroundColor: c.accentSoft,
+          opacity: a,
+          transform: [{ scale: a.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1] }) }],
+        }}
+      />
+      <Animated.View
+        style={{
+          transform: [
+            { scale: a.interpolate({ inputRange: [0, 1], outputRange: [1, 1.16] }) },
+            { translateY: a.interpolate({ inputRange: [0, 1], outputRange: [0, -1.5] }) },
+          ],
+        }}
+      >
+        <Ionicons name={tab.icon} size={21} color={on ? c.accent : c.faint} />
+      </Animated.View>
+      <Text style={{ color: on ? c.accent : c.faint, fontSize: 10, fontWeight: "700", marginTop: 1 }}>{tab.label}</Text>
+    </Pressable>
+  );
+}
+
+const TAB_ORDER: Tab[] = ["vault", "auth", "security", "settings"];
+
 function Main() {
   const [tab, setTabState] = useState<Tab>(lastTab);
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const [whatsNewOpen, closeWhatsNew] = useWhatsNewAutoOpen(true);
+  const [tabDir, setTabDir] = useState<-1 | 0 | 1>(0);
   const setTab = (t: Tab) => {
+    if (t !== lastTab) setTabDir(TAB_ORDER.indexOf(t) > TAB_ORDER.indexOf(lastTab) ? 1 : -1);
     lastTab = t;
     setTabState(t);
   };
@@ -268,7 +300,7 @@ function Main() {
     ];
     body = (
       <View style={{ flex: 1 }}>
-        <View style={{ flex: 1 }}>
+        <Enter key={tab} dir={tabDir}>
           {tab === "vault" && (
             <Home
               onOpen={(id) => openDetail(id)}
@@ -293,7 +325,7 @@ function Main() {
               onArchive={() => setOverlay({ kind: "archive" })}
             />
           )}
-        </View>
+        </Enter>
         <FloatingTabBar
           tabs={tabs}
           active={tab}
@@ -304,10 +336,21 @@ function Main() {
     );
   }
 
+  const overlayKey = overlay
+    ? `${overlay.kind}:${"id" in overlay ? (overlay.id ?? "") : ""}${"domainKey" in overlay ? overlay.domainKey : ""}`
+    : null;
+
   return (
     <View style={{ flex: 1 }}>
       <OfflineBar />
-      {body}
+      <WhatsNewModal visible={whatsNewOpen} onClose={closeWhatsNew} />
+      {overlayKey ? (
+        <Enter key={overlayKey} dir={1}>
+          {body}
+        </Enter>
+      ) : (
+        body
+      )}
     </View>
   );
 }
@@ -325,7 +368,7 @@ class ScreenErrorBoundary extends React.Component<
   render() {
     if (this.state.error) {
       return (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: c.bg }}>
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: c.glass ? "transparent" : c.bg }}>
           <Ionicons name="warning-outline" size={44} color={c.danger} />
           <Text style={{ color: c.text, fontSize: 18, fontWeight: "800", marginTop: 12 }}>
             Something went wrong
@@ -380,14 +423,16 @@ function Root() {
 function Shell() {
   usePrefs(); // re-render with new colours & radii when the theme changes
   return (
-    <>
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
       <StatusBar style={c.isLight ? "dark" : "light"} />
-      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+      <GlassBackground />
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.glass ? "transparent" : c.bg }}>
         <UpdateRunningBar />
+        <OtaBanner />
         <Root />
         <UpdateModal />
       </SafeAreaView>
-    </>
+    </View>
   );
 }
 
@@ -400,9 +445,11 @@ export default function App() {
     <SafeAreaProvider>
       <PrefsProvider>
         <AuthProvider>
+          <OtaProvider>
           <UpdaterProvider>
             <Shell />
           </UpdaterProvider>
+          </OtaProvider>
         </AuthProvider>
       </PrefsProvider>
     </SafeAreaProvider>

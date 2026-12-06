@@ -89,6 +89,31 @@ export const PRIMARY_COLORS: PrimaryColorOption[] = [
 
 export const NEUTRAL_PALETTES: NeutralPaletteOption[] = [
   {
+    // iOS-style "Liquid Glass": translucent surfaces over a blurred colour backdrop.
+    // The blur/backdrop itself is done in globals.css under [data-neutral="glass"].
+    id: "glass",
+    label: "Glass",
+    dot: "#7dd3fc",
+    dark: {
+      bg: "#060a1c",
+      elevated: "rgba(255, 255, 255, 0.075)",
+      inset: "rgba(255, 255, 255, 0.10)",
+      hover: "rgba(255, 255, 255, 0.16)",
+      border: "rgba(255, 255, 255, 0.14)",
+      borderStrong: "rgba(255, 255, 255, 0.26)",
+      header: "rgba(10, 16, 40, 0.55)",
+    },
+    light: {
+      bg: "#dbe7ff",
+      elevated: "rgba(255, 255, 255, 0.58)",
+      inset: "rgba(255, 255, 255, 0.72)",
+      hover: "rgba(255, 255, 255, 0.9)",
+      border: "rgba(30, 50, 110, 0.12)",
+      borderStrong: "rgba(30, 50, 110, 0.22)",
+      header: "rgba(235, 242, 255, 0.6)",
+    },
+  },
+  {
     id: "zinc",
     label: "Carbon",
     dot: "#71717a",
@@ -322,6 +347,7 @@ export const RADIUS_OPTIONS: RadiusOption[] = [
 ];
 
 export const THEME_PRESETS: ThemePresetOption[] = [
+  { id: "liquid-glass", label: "Liquid Glass", dot: "#38bdf8", primary: "sky", neutral: "glass", font: "inter", radius: "0.75rem" },
   { id: "vault-amber", label: "Vault Amber", dot: "#f59e0b", primary: "amber", neutral: "zinc", font: "inter", radius: "0.5rem" },
   { id: "nexus-green", label: "Nexus Green", dot: "#22c55e", primary: "green", neutral: "slate", font: "public-sans", radius: "0.5rem" },
   { id: "mono", label: "Mono", dot: "#e4e4e7", primary: "black", neutral: "neutral", font: "geist", radius: "0.25rem" },

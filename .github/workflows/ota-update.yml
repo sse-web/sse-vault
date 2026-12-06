@@ -1,0 +1,135 @@
+name: Publish OTA update (Android app)
+
+# Ships JS-only changes to installed apps WITHOUT a new APK.
+# The job refuses to publish if anything native changed since the last APK release.
+on:
+  workflow_dispatch:
+    inputs:
+      notes_source:
+        description: "Where the release notes come from"
+        required: false
+        type: choice
+        default: changelog
+        options:
+          - changelog            # section of CHANGELOG.md for this version (default)
+          - changelog+generated  # CHANGELOG.md section, then GitHub's auto-generated notes below it
+          - generated            # only GitHub's auto-generated notes (PR titles / commits)
+          - custom               # the text in "custom_notes"
+      custom_notes:
+        description: "Markdown notes, used only when notes_source = custom"
+        required: false
+        type: string
+      channel:
+        description: "OTA channel (must match the channel the installed APK was built with)"
+        required: false
+        type: string
+        default: production
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ota-update
+  cancel-in-progress: false
+
+jobs:
+  ota:
+    name: Classify and publish OTA update
+    runs-on: ubuntu-latest
+    env:
+      EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      OTA_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags are needed to find the last APK release
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.18.0"
+
+      - name: Check required secrets
+        run: |
+          : "${EXPO_TOKEN:?Missing EXPO_TOKEN secret (expo.dev -> Account settings -> Access tokens)}"
+          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID variable/secret (see mobile/UPDATE_SYSTEM.md)}"
+
+      - name: Validate changelog
+        run: node scripts/changelog.mjs check --mobile
+
+      - name: Classify changes since the last APK
+        id: classify
+        run: node mobile/scripts/classify-update.mjs --github-output
+
+      - name: Stop unless this can ship over the air
+        if: steps.classify.outputs.type != 'OTA'
+        run: |
+          echo "::error::This change set is '${{ steps.classify.outputs.type }}', not OTA."
+          echo "Reasons:"
+          cat <<'EOF'
+          ${{ steps.classify.outputs.reasons }}
+          EOF
+          echo "Run the 'Build SSE Vault native app (APK)' workflow instead."
+          exit 1
+
+      - name: Install dependencies
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
+          npx expo install expo-updates expo-blur
+
+      - name: Type-check (warnings only)
+        working-directory: mobile
+        continue-on-error: true
+        run: npx tsc --noEmit
+
+      - name: Configure OTA
+        working-directory: mobile
+        run: node scripts/configure-ota.mjs --require
+
+      - name: Read version
+        id: ver
+        working-directory: mobile
+        run: |
+          echo "version=$(node -p "require('./app.json').expo.version")" >> "$GITHUB_OUTPUT"
+          echo "runtime=$(node -p "require('./app.json').expo.runtimeVersion")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish update to EAS
+        working-directory: mobile
+        env:
+          MESSAGE: "v${{ steps.ver.outputs.version }} (runtime ${{ steps.ver.outputs.runtime }})"
+        run: npx --yes eas-cli@latest update --channel "$OTA_CHANNEL" --message "$MESSAGE" --non-interactive
+
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          NOTES_SOURCE: ${{ inputs.notes_source }}
+          CUSTOM_NOTES: ${{ inputs.custom_notes }}
+          VERSION_NAME: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC="${NOTES_SOURCE:-changelog}"
+          HAVE=false; GEN=false
+          case "$SRC" in
+            changelog|changelog+generated) node scripts/changelog.mjs notes "$VERSION_NAME" release-notes.md; HAVE=true ;;
+            custom) printf '%s\n' "$CUSTOM_NOTES" > release-notes.md; HAVE=true ;;
+            generated) ;;
+            *) echo "Unknown notes_source: $SRC"; exit 1 ;;
+          esac
+          if [[ "$SRC" == "generated" || "$SRC" == "changelog+generated" ]]; then GEN=true; fi
+          if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
+          echo "generate=$GEN" >> "$GITHUB_OUTPUT"
+
+      # A PRE-release (never "latest") keeps a record without confusing the APK update
+      # checker, which only looks at the latest full release.
+      - name: Record the OTA release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ota-v${{ steps.ver.outputs.version }}
+          name: SSE Vault ${{ steps.ver.outputs.version }} (OTA)
+          prerelease: true
+          make_latest: false
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate }}

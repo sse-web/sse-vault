@@ -49,7 +49,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const data = await res.json().catch(() => null);
 
   if (res.status === 401 && path !== "/api/vault/pin") handlers.onUnauthorized?.();
-  if (res.status === 423) handlers.onLocked?.();
+  // 423 on the PIN endpoint means "too many attempts", not "session ended".
+  if (res.status === 423 && path !== "/api/vault/pin") handlers.onLocked?.();
   if (!res.ok) {
     throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, data);
   }
