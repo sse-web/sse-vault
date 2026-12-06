@@ -108,6 +108,21 @@ const omit = (obj, keys) => {
 const sameJson = (file, ignore) =>
   JSON.stringify(omit(show(base, file), ignore)) === JSON.stringify(omit(show(head, file), ignore));
 
+/** dotted paths of every leaf that differs between base and head (after ignoring some keys) */
+function changedKeys(file, ignore) {
+  const flat = (o, prefix = "", out = {}) => {
+    if (o && typeof o === "object") {
+      for (const [k, v] of Object.entries(o)) flat(v, prefix ? `${prefix}.${k}` : k, out);
+    } else out[prefix] = o;
+    return out;
+  };
+  const a = flat(omit(show(base, file), ignore) ?? {});
+  const b = flat(omit(show(head, file), ignore) ?? {});
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+    .filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+    .map((k) => `${k}: ${JSON.stringify(a[k])} -> ${JSON.stringify(b[k])}`);
+}
+
 const NATIVE_ASSETS = /^mobile\/assets\/(icon|adaptive-icon|splash|favicon|notification-icon)[^/]*$/;
 
 /** returns null if the file is safe, or a reason string if it needs a new APK */
@@ -120,12 +135,12 @@ function nativeReason(file) {
   if (file === "mobile/package.json") {
     return sameJson(file, ["version", "scripts", "devDependencies"])
       ? null
-      : "package.json dependencies/config changed (new or updated native modules)";
+      : `package.json changed -> ${changedKeys(file, ["version", "scripts", "devDependencies"]).join("; ")}`;
   }
   if (file === "mobile/app.json") {
     return sameJson(file, ["expo.version", "expo.extra"])
       ? null
-      : "app.json changed beyond version/extra (permissions, plugins, icons, runtimeVersion ...)";
+      : `app.json changed beyond version/extra -> ${changedKeys(file, ["expo.version", "expo.extra"]).join("; ")}`;
   }
   if (NATIVE_ASSETS.test(file)) return "app icon / splash is baked into the APK";
   if (file === "mobile/App.tsx" || file === "mobile/index.ts") return null;
