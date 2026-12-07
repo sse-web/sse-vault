@@ -25,6 +25,8 @@ import {
 import { useVault } from "@/components/VaultContext";
 import { SiteIcon } from "@/components/SiteIcon";
 import { KeyRecoveryBanner } from "@/components/KeyRecoveryBanner";
+import { BreachMonitorCard } from "@/components/BreachMonitorCard";
+import { analyzeUrl } from "@/lib/url-safety";
 import {
   analyzeSecurity,
   type AuditItem,
@@ -262,6 +264,17 @@ export default function VaultHealthPage() {
   const radius = 30;
   const circ = 2 * Math.PI * radius;
   const offset = circ * (1 - analysis.score / 100);
+  const suspiciousUrls = items
+    .filter((i) => i.entryType === "login")
+    .map((i) => ({
+      item: i as AuditItem,
+      analysis: analyzeUrl(i.url, {
+        label: i.appName,
+        knownDomains: Array.from(new Set(items.map((x) => x.domainKey).filter((d) => d && d !== i.domainKey))),
+      }),
+    }))
+    .filter((x) => x.analysis.level !== "none")
+    .sort((a, b) => (a.analysis.level === b.analysis.level ? 0 : a.analysis.level === "warning" ? -1 : 1));
   const unavailable = overview.kind === "ready" ? overview.data.unavailable ?? [] : [];
   const noFindings =
     analysis.weakPasswords.length === 0 &&
@@ -432,6 +445,8 @@ export default function VaultHealthPage() {
         </section>
       )}
 
+      <BreachMonitorCard />
+
       {/* Recommendations */}
       <section className="vault-card space-y-3 rounded-3xl p-4 sm:p-5">
         <h2 className="vault-text-primary flex items-center gap-2 text-sm font-extrabold">
@@ -494,6 +509,29 @@ export default function VaultHealthPage() {
           </div>
         ))}
       </section>
+
+      {suspiciousUrls.length > 0 && (
+        <FindingSection
+          icon={<ShieldAlert className="h-4 w-4 shrink-0" />}
+          tone="text-rose-500"
+          title={`Saved addresses worth double-checking (${suspiciousUrls.length})`}
+          hint="Automatic, local checks on the saved web address (nothing is sent anywhere). A flag is a prompt to verify, not proof of a scam, and an address with no flag is not guaranteed safe."
+        >
+          {suspiciousUrls.slice(0, 20).map(({ item, analysis: a }) => (
+            <div key={item.id} className="vault-inset space-y-1.5 rounded-2xl p-3">
+              <ItemLink item={item} />
+              <ul className="space-y-1 pl-1">
+                {a.signals.slice(0, 3).map((s) => (
+                  <li key={s.code} className="text-[11px]">
+                    <span className={s.severity === "warning" ? "font-bold text-rose-400" : "font-bold text-amber-400"}>{s.title}.</span>{" "}
+                    <span className="vault-text-muted">{s.explanation}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </FindingSection>
+      )}
 
       {/* Findings */}
       {noFindings ? (

@@ -1,3 +1,4 @@
+import { openSavedUrl } from "../safeOpen";
 import React, { useMemo, useState } from "react";
 import {
   Alert,
@@ -127,9 +128,7 @@ export default function Domain({
               }}
             >
               <Pressable
-                onPress={() =>
-                  Linking.openURL(`https://${domainKey}`).catch(() => {})
-                }
+                onPress={() => openSavedUrl(`https://${domainKey}`)}
                 style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
               >
                 <Text

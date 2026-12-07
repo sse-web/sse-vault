@@ -1,5 +1,6 @@
 "use client";
 
+import { SafeLink } from "@/components/SafeLink";
 import { use, useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -131,15 +132,13 @@ export default function VaultAppDetailPage({
             </div>
 
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-              <a
+              <SafeLink
                 href={`https://${decodedDomain}`}
-                target="_blank"
-                rel="noreferrer"
                 className="vault-text-muted inline-flex items-center gap-1 font-mono hover:text-amber-500 hover:underline"
               >
                 <span className="truncate">{decodedDomain}</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
-              </a>
+              </SafeLink>
               <span className="vault-text-muted">·</span>
               <span className="vault-text-secondary font-semibold">
                 {appItems.length}{" "}

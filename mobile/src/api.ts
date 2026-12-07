@@ -172,6 +172,21 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  notifications: () =>
+    request<{ notifications: Array<{ id: string; type: string; severity: "info" | "warning" | "critical"; title: string; body: string; createdAt: string; read: boolean }>; unreadCount: number }>(
+      "/api/vault/notifications?limit=40"
+    ),
+  markNotificationsRead: () =>
+    request<{ ok: boolean }>("/api/vault/notifications", { method: "POST", body: JSON.stringify({ action: "read_all" }) }),
+  notificationPrefs: () =>
+    request<{ emailConfigured: boolean; emailMasterEnabled: boolean; events: Array<{ type: string; label: string; description: string; inApp: boolean; email: boolean; emailEditable: boolean }> }>(
+      "/api/vault/notification-preferences"
+    ),
+  setNotificationPref: (type: string, inApp: boolean, email: boolean) =>
+    request<any>("/api/vault/notification-preferences", {
+      method: "PUT",
+      body: JSON.stringify({ events: { [type]: { inApp, email } } }),
+    }),
   verifyBackup: (encryptedBackup: string, passphrase: string) =>
     request<any>("/api/vault/backup/verify", {
       method: "POST",

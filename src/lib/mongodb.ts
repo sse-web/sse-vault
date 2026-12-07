@@ -62,5 +62,8 @@ export async function getVaultCollections() {
     vaultPinResets: db.collection<Document>("vault_pin_resets"),
     vaultSessions: db.collection<Document>("vault_sessions"),
     vaultSessionState: db.collection<Document>("vault_session_state"),
+    vaultRateLimits: db.collection<Document>("vault_rate_limits"),
+    vaultNotifications: db.collection<Document>("vault_notifications"),
+    vaultBreachCache: db.collection<Document>("vault_breach_cache"),
   };
 }

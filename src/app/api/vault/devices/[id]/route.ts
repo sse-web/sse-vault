@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { isValidPublicSessionId, revokeSession } from "@/lib/session-registry";
 import { logVaultActivity } from "@/lib/activity";
+import { RATE_RULES, rateLimitResponse } from "@/lib/rate-limit";
+import { notify } from "@/lib/notifications";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +25,8 @@ export async function DELETE(
   const guard = await requireUnlockedVaultSession(req);
   if (!guard.ok) return guard.response;
   const ctx = guard.session;
+  const limited = await rateLimitResponse(RATE_RULES.deviceRevoke, ctx.userId);
+  if (limited) return limited;
 
   const { id } = await context.params;
   if (!isValidPublicSessionId(id)) {
@@ -51,6 +55,15 @@ export async function DELETE(
     }
     if (result === "revoked") {
       await logVaultActivity(ctx.userId, "session_revoked", "Revoked another device session");
+      void notify({
+        userId: ctx.userId,
+        email: ctx.email,
+        name: ctx.name,
+        type: "session_revoked",
+        dedupeKey: `session_revoked:${id}`,
+        title: "A device was signed out",
+        body: "One of your devices was signed out of SSE Vault from another device you are signed in on.",
+      });
     }
     return NextResponse.json(
       { ok: true, alreadyRevoked: result === "already_revoked" },

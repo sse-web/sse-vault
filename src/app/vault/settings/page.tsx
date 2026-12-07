@@ -33,7 +33,8 @@ import {
 } from "lucide-react";
 import { useVault } from "@/components/VaultContext";
 import { DeviceManager } from "@/components/DeviceManager";
-import { isPlatformBiometricsSupported, registerWebBiometricPasskey } from "@/lib/webauthn-client";
+import { PasskeyManager } from "@/components/PasskeyManager";
+import { isPlatformBiometricsSupported } from "@/lib/webauthn-client";
 import type { VaultActivityDTO } from "@/lib/vault-types";
 import { DEFAULT_SECURITY_QUESTIONS } from "@/lib/domain";
 
@@ -140,7 +141,6 @@ export default function VaultSettingsPage() {
   const [cleaningLegacy, setCleaningLegacy] = useState(false);
   const [webBioSupported, setWebBioSupported] = useState(false);
   const [webBioCount, setWebBioCount] = useState(0);
-  const [webBioBusy, setWebBioBusy] = useState(false);
   const [activityEvents, setActivityEvents] = useState<VaultActivityDTO[]>([]);
   const [sq1, setSq1] = useState(DEFAULT_SECURITY_QUESTIONS[0]);
   const [sq2, setSq2] = useState(DEFAULT_SECURITY_QUESTIONS[1]);
@@ -281,30 +281,6 @@ export default function VaultSettingsPage() {
       })
       .catch(() => {});
   }, []);
-
-  async function handleEnableWebBiometric() {
-    setWebBioBusy(true);
-    try {
-      const res = await registerWebBiometricPasskey(navigator.platform || "Web Browser");
-      setWebBioCount(res.count || 1);
-      showToast("Biometric / Passkey unlock enabled on this device!");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Biometric setup failed.");
-    } finally {
-      setWebBioBusy(false);
-    }
-  }
-
-  async function handleDisableWebBiometric() {
-    setWebBioBusy(true);
-    try {
-      await fetch("/api/vault/webauthn/register", { method: "DELETE", credentials: "include" });
-      setWebBioCount(0);
-      showToast("Removed web biometric passkeys.");
-    } finally {
-      setWebBioBusy(false);
-    }
-  }
 
   useEffect(() => {
     fetch("/api/health", { cache: "no-store" })
@@ -1229,50 +1205,8 @@ export default function VaultSettingsPage() {
           </button>
         </div>
 
-        {/* Web Biometric / Passkey Unlock */}
-        <div className="vault-inset flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-center">
-          <div className="flex items-start gap-3">
-            <Fingerprint className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-            <div className="min-w-0">
-              <div className="vault-text-primary text-xs font-bold">
-                Web Biometric / Passkey Unlock{" "}
-                {webBioCount > 0 && (
-                  <span className="ml-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-500">
-                    Active ({webBioCount})
-                  </span>
-                )}
-              </div>
-              <p className="vault-text-muted mt-0.5 text-[11px]">
-                {webBioSupported
-                  ? "Unlock your web vault using Touch ID, Face ID, Android fingerprint, or Windows Hello."
-                  : "Platform biometrics are unavailable in this browser; your 6-digit PIN remains active."}
-              </p>
-            </div>
-          </div>
-          {webBioSupported && (
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={webBioBusy}
-                onClick={handleEnableWebBiometric}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-              >
-                {webBioBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Fingerprint className="h-3.5 w-3.5" />}
-                {webBioCount > 0 ? "Add Device" : "Enable Biometrics"}
-              </button>
-              {webBioCount > 0 && (
-                <button
-                  type="button"
-                  disabled={webBioBusy}
-                  onClick={handleDisableWebBiometric}
-                  className="vault-card rounded-xl px-3 py-2 text-xs font-bold text-rose-400 hover:border-rose-500"
-                >
-                  Disable
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        {/* Passkey manager (list, add, rename, remove with PIN re-authentication) */}
+        <PasskeyManager supported={webBioSupported} onCountChange={setWebBioCount} />
 
         {/* Archive */}
         <div className="vault-inset flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-center">

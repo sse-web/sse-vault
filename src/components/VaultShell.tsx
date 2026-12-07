@@ -15,6 +15,7 @@ import {
   KeyRound,
   Lock,
   LogIn,
+  Bell,
   Monitor,
   LogOut,
   Moon,
@@ -329,6 +330,14 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
                             >
                               <Monitor className="h-3.5 w-3.5" />
                               Devices &amp; Sessions
+                            </Link>
+                            <Link
+                              href="/vault/notifications"
+                              onClick={() => setUserMenuOpen(false)}
+                              className="vault-text-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-amber-500/10"
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                              Security Notifications
                             </Link>
                             <button
                               type="button"

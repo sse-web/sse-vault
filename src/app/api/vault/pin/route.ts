@@ -32,6 +32,7 @@ import {
   sendWrongPinAlertEmail,
 } from "@/lib/sse-email";
 import { logVaultActivity } from "@/lib/activity";
+import { notify } from "@/lib/notifications";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -396,6 +397,33 @@ export async function POST(req: Request) {
       "pin_reset",
       "Reset 6-digit Vault PIN using Security Questions"
     );
+    void notify({
+      userId: ctx.userId,
+      email: ctx.email,
+      name: ctx.name,
+      type: "pin_reset",
+      dedupeKey: `pin_reset:${Date.now()}`,
+      title: "Your Vault PIN was reset",
+      body: "The Vault PIN for your SSE Vault was reset. If this was not you, sign out unknown devices immediately.",
+    });
+    void notify({
+      userId: ctx.userId,
+      email: ctx.email,
+      name: ctx.name,
+      type: "pin_reset",
+      dedupeKey: `pin_reset:${Date.now()}`,
+      title: "Your Vault PIN was reset",
+      body: "The Vault PIN for your SSE Vault was reset. If this was not you, sign out unknown devices immediately.",
+    });
+    void notify({
+      userId: ctx.userId,
+      email: ctx.email,
+      name: ctx.name,
+      type: "pin_reset",
+      dedupeKey: `pin_reset:${Date.now()}`,
+      title: "Your Vault PIN was reset",
+      body: "The Vault PIN for your SSE Vault was reset. If this was not you, sign out unknown devices immediately.",
+    });
     if (existing.emailAlertsEnabled !== false && ctx.email) {
       void sendPinChangedEmail({
         to: ctx.email,
@@ -787,6 +815,17 @@ export async function POST(req: Request) {
           ? "Vault PIN lockout triggered after 5 failed attempts"
           : `Failed Vault PIN attempt (${nextFails}/${MAX_FAILED_ATTEMPTS})`
       );
+      if (shouldLock) {
+        void notify({
+          userId: ctx.userId,
+          email: ctx.email,
+          name: ctx.name,
+          type: "suspicious_activity",
+          dedupeKey: `pin_lockout:${Math.floor(Date.now() / 3_600_000)}`,
+          title: "Repeated wrong Vault PIN attempts",
+          body: "There were 5 wrong Vault PIN attempts and the vault was locked for 2 minutes. If this was not you, sign out unknown devices.",
+        });
+      }
 
       if (shouldLock && existing.emailAlertsEnabled !== false && ctx.email) {
         void sendWrongPinAlertEmail({
@@ -905,6 +944,15 @@ export async function POST(req: Request) {
     );
 
     await logVaultActivity(ctx.userId, "pin_change", "Changed 6-digit Vault PIN");
+    void notify({
+      userId: ctx.userId,
+      email: ctx.email,
+      name: ctx.name,
+      type: "pin_changed",
+      dedupeKey: `pin_changed:${Date.now()}`,
+      title: "Your Vault PIN was changed",
+      body: "The 6-digit Vault PIN for your SSE Vault was changed. If this was not you, sign out unknown devices and reset your PIN.",
+    });
     if (existing.emailAlertsEnabled !== false && ctx.email) {
       void sendPinChangedEmail({
         to: ctx.email,

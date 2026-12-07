@@ -102,7 +102,7 @@ export default function Devices({ onBack }: { onBack: () => void }) {
         contentContainerStyle={{ padding: 16, paddingBottom: 40, gap: 10 }}
         ListHeaderComponent={
           <View style={{ gap: 10, marginBottom: 4 }}>
-            <Text style={{ color: c.textMuted, fontSize: 12 }}>
+            <Text style={{ color: c.muted, fontSize: 12 }}>
               Browsers and apps signed in to your vault. Sign out anything you do not recognise.
             </Text>
             {error ? <Banner icon="alert-circle-outline" color={c.danger} title="Could not load devices" body={error} action="Retry" onAction={load} /> : null}
@@ -129,19 +129,19 @@ export default function Devices({ onBack }: { onBack: () => void }) {
               {s.deviceName}
               {s.current ? "  ·  This device" : ""}
             </Text>
-            <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 4 }}>
+            <Text style={{ color: c.muted, fontSize: 12, marginTop: 4 }}>
               {s.browser || (s.client === "native" ? "SSE Vault app" : "Browser")} ·{" "}
               {s.client === "native" ? "App" : s.client === "desktop" ? "Desktop" : "Web"}
             </Text>
-            <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 2 }}>
+            <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
               Last active: {s.current ? "now" : ago(s.lastActiveAt)}
             </Text>
-            <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 2 }}>
+            <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
               Signed in: {s.createdApproximate ? "before " : ""}
               {new Date(s.createdAt).toLocaleString()}
             </Text>
             {s.ipHint ? (
-              <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 2 }}>Network: {s.ipHint}</Text>
+              <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>Network: {s.ipHint}</Text>
             ) : null}
             {!s.current ? (
               <Button

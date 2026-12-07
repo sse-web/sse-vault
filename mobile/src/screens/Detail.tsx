@@ -1,3 +1,4 @@
+import { openSavedUrl } from "../safeOpen";
 import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -394,7 +395,7 @@ export default function Detail({
               )}
             </View>
             <Pressable
-              onPress={() => item.url && Linking.openURL(item.url).catch(() => {})}
+              onPress={() => item.url && openSavedUrl(item.url, { label: item.appName })}
               style={{
                 flexDirection: "row",
                 alignItems: "center",
