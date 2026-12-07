@@ -10,9 +10,13 @@ import {
   createWebAuthnChallenge,
   getExpectedOriginFromRequest,
   getRpIdFromRequest,
+  readSignCount,
+  signCountRegressed,
   verifyWebAuthnAssertion,
   type StoredWebAuthnCredential,
 } from "@/lib/webauthn";
+import { notify } from "@/lib/notifications";
+import { checkRateLimit } from "@/lib/rate-limit";
 import {
   decryptCookiePayload,
   encryptCookiePayload,
@@ -84,7 +88,7 @@ export async function POST(req: Request) {
     : null;
   if (!saved || saved.userId !== ctx.userId || Date.now() - saved.at > 300_000) {
     return NextResponse.json(
-      { error: "Biometric challenge expired. Try again." },
+      { error: "Biometric challenge expired. Try again.", code: "CHALLENGE_EXPIRED" },
       { status: 400, headers: NO_CACHE }
     );
   }
@@ -92,7 +96,7 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const parsed = assertSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid biometric assertion." }, { status: 400, headers: NO_CACHE });
+    return NextResponse.json({ error: "Invalid biometric assertion.", code: "INVALID_INPUT" }, { status: 400, headers: NO_CACHE });
   }
 
   const { vaultPinConfigs } = await getVaultCollections();
@@ -103,7 +107,10 @@ export async function POST(req: Request) {
   const match = creds.find((c) => c.credentialId === parsed.data.credentialId);
 
   if (!match || !doc) {
-    return NextResponse.json({ error: "Unrecognized device passkey." }, { status: 401, headers: NO_CACHE });
+    return NextResponse.json(
+      { error: "This passkey is not registered (it may have been removed). Use your PIN instead.", code: "UNKNOWN_CREDENTIAL" },
+      { status: 401, headers: NO_CACHE }
+    );
   }
 
   const valid = verifyWebAuthnAssertion({
@@ -117,7 +124,56 @@ export async function POST(req: Request) {
   });
 
   if (!valid) {
-    return NextResponse.json({ error: "Biometric verification failed." }, { status: 401, headers: NO_CACHE });
+    // Soft brake on repeated failures (the PIN lockout is untouched).
+    try {
+      const r = await checkRateLimit({ scope: "passkey-auth-fail", limit: 10, windowMs: 10 * 60 * 1000 }, ctx.userId);
+      if (!r.allowed) {
+        return NextResponse.json(
+          { error: "Too many failed passkey attempts. Use your PIN or wait a few minutes.", code: "RATE_LIMITED", retryAfterSec: r.retryAfterSec },
+          { status: 429, headers: { ...NO_CACHE, "Retry-After": String(r.retryAfterSec) } }
+        );
+      }
+    } catch {
+      /* fail open */
+    }
+    return NextResponse.json(
+      { error: "Biometric verification failed.", code: "INVALID_ASSERTION" },
+      { status: 401, headers: NO_CACHE }
+    );
+  }
+
+  // Cloned-authenticator check: the signature counter must keep increasing.
+  const received = readSignCount(parsed.data.authenticatorData);
+  const storedCount = Number(match.signCount || 0);
+  if (received !== null && signCountRegressed(storedCount, received)) {
+    await logVaultActivity(ctx.userId, "passkey_rejected", `Rejected passkey "${match.label.slice(0, 40)}" (signature counter did not increase)`);
+    void notify({
+      userId: ctx.userId,
+      email: ctx.email,
+      name: ctx.name,
+      type: "suspicious_activity",
+      dedupeKey: `passkey_counter:${match.credentialId.slice(0, 24)}:${Math.floor(Date.now() / 3_600_000)}`,
+      title: "A passkey was rejected",
+      body: "A passkey sign-in was refused because the authenticator's counter did not increase, which can mean the passkey was copied. Consider removing and re-adding it.",
+    });
+    return NextResponse.json(
+      { error: "This passkey was rejected for safety. Use your PIN, then remove and re-add the passkey.", code: "COUNTER_REGRESSION" },
+      { status: 401, headers: NO_CACHE }
+    );
+  }
+  try {
+    await vaultPinConfigs.updateOne(
+      { ownerUserId: ctx.userId, "webauthnCredentials.credentialId": match.credentialId },
+      {
+        $set: {
+          "webauthnCredentials.$.lastUsedAt": new Date().toISOString(),
+          "webauthnCredentials.$.signCount": received ?? storedCount,
+        },
+        $inc: { "webauthnCredentials.$.useCount": 1 },
+      }
+    );
+  } catch {
+    /* metadata only */
   }
 
   const pinVersion = Number(doc.pinVersion || 1);

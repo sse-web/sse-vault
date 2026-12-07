@@ -50,7 +50,7 @@ const AUTO_LOCK: { m: number; label: string }[] = [
   { m: 0, label: "Only when closed" },
 ];
 
-export default function Settings({ onImport, onTrash, onArchive, onDevices }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void }) {
+export default function Settings({ onImport, onTrash, onArchive, onDevices, onNotifications }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void; onNotifications: () => void }) {
   const {
     user,
     pinStatus,
@@ -540,6 +540,12 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices }: { 
             title="Trash Bin (30-Day Recovery)"
             subtitle="Restore or permanently erase deleted items"
             onPress={offline ? undefined : onTrash}
+          />
+          <SettingsRow
+            icon="notifications-outline"
+            title="Security notifications"
+            subtitle="New sign-ins, signed-out devices, PIN changes, breaches"
+            onPress={offline ? undefined : onNotifications}
           />
           <SettingsRow
             icon="phone-portrait-outline"

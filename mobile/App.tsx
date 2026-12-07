@@ -25,6 +25,7 @@ import Settings from "./src/screens/Settings";
 import Trash from "./src/screens/Trash";
 import Archive from "./src/screens/Archive";
 import Devices from "./src/screens/Devices";
+import Notifications from "./src/screens/Notifications";
 import { WhatsNewModal, useWhatsNewAutoOpen } from "./src/WhatsNew";
 
 type Tab = "vault" | "auth" | "security" | "settings";
@@ -32,6 +33,7 @@ type Overlay =
   | { kind: "detail"; id: string; prev?: Overlay }
   | { kind: "domain"; domainKey: string }
   | { kind: "devices" }
+  | { kind: "notifications" }
   | {
       kind: "form";
       id?: string;
@@ -291,6 +293,8 @@ function Main() {
     body = <Import onClose={back} />;
   } else if (overlay?.kind === "trash") {
     body = <Trash onBack={back} />;
+  } else if (overlay?.kind === "notifications") {
+    body = <Notifications onBack={back} />;
   } else if (overlay?.kind === "devices") {
     body = <Devices onBack={back} />;
   } else if (overlay?.kind === "archive") {
@@ -328,6 +332,7 @@ function Main() {
               onTrash={() => setOverlay({ kind: "trash" })}
               onArchive={() => setOverlay({ kind: "archive" })}
               onDevices={() => setOverlay({ kind: "devices" })}
+              onNotifications={() => setOverlay({ kind: "notifications" })}
             />
           )}
         </Enter>

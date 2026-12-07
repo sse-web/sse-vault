@@ -19,8 +19,10 @@ import { logVaultActivity } from "@/lib/activity";
 import {
   SESSION_MAX_AGE_MS,
   registerSession,
+  isNewDeviceForUser,
   revokeSession,
 } from "@/lib/session-registry";
+import { notify } from "@/lib/notifications";
 import { describeDevice } from "@/lib/device-info";
 
 export const runtime = "nodejs";
@@ -219,6 +221,24 @@ export async function GET(req: Request) {
         ? `Signed in on SSE Vault app (${deviceLabel})`
         : `Signed in on SSE Vault web (${deviceLabel})`
   );
+
+  // Security notification for a sign-in from a kind of device never seen before.
+  // Never blocks or fails the sign-in.
+  try {
+    if (!saved.pinReset && (await isNewDeviceForUser(sub, registered.publicId))) {
+      void notify({
+        userId: sub,
+        email,
+        name: String(claims.name || claims.preferred_username || claims.username || email),
+        type: "new_device_signin",
+        dedupeKey: `new_device:${registered.publicId}`,
+        title: "New device signed in",
+        body: `Your SSE Vault was signed in on a new device: ${deviceLabel} (${saved.mobile ? "app" : "web"}). If this was not you, open Devices & Sessions and sign it out.`,
+      });
+    }
+  } catch {
+    /* notifications are best effort */
+  }
 
   const sessionPayload: StoredVaultSession = {
     user: {

@@ -581,3 +581,19 @@ export function summarizeSessions(
       : null,
   };
 }
+
+/**
+ * True when this user already had other sessions, but none from the same kind
+ * of device (client + platform + device label). The very first sign-in of an
+ * account is not "new device" (there is nothing to compare against).
+ */
+export async function isNewDeviceForUser(userId: string, publicId: string): Promise<boolean> {
+  const { sessions } = await cols();
+  const docs = (await sessions.find({ userId }).limit(100).toArray()) as unknown as SessionDoc[];
+  const mine = docs.find((d) => d.publicId === publicId);
+  const others = docs.filter((d) => d.publicId !== publicId);
+  if (!mine || others.length === 0) return false;
+  return !others.some(
+    (o) => o.client === mine.client && o.platform === mine.platform && o.deviceName === mine.deviceName
+  );
+}

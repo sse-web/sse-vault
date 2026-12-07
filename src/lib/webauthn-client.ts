@@ -21,6 +21,43 @@ function bufToB64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
+/** Turns browser WebAuthn failures into messages a person can act on. */
+export function friendlyWebAuthnError(err: unknown, action: "register" | "authenticate"): Error {
+  const name = (err as { name?: string })?.name;
+  const base = action === "register" ? "Passkey setup" : "Passkey unlock";
+  switch (name) {
+    case "NotAllowedError":
+      return new Error(`${base} was cancelled or timed out. Try again and approve the prompt on your device.`);
+    case "InvalidStateError":
+      return new Error("This device already has a passkey registered for your vault. Remove the old one first if you want to replace it.");
+    case "NotSupportedError":
+      return new Error("This browser or device does not support the required passkey type. Try another browser or use your PIN.");
+    case "SecurityError":
+      return new Error("Passkeys only work on the official SSE Vault address over HTTPS. Check the address bar and try again.");
+    case "AbortError":
+      return new Error(`${base} was interrupted. Please try again.`);
+    case "ConstraintError":
+      return new Error("Your device cannot verify you right now (set up a screen lock or biometrics first).");
+    default:
+      return err instanceof Error ? err : new Error(`${base} failed. Please try again.`);
+  }
+}
+
+/** Re-confirm the Vault PIN; returns a short-lived token for sensitive actions. */
+export async function reauthenticateWithPin(pin: string): Promise<string> {
+  const res = await fetch("/api/vault/reauth", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin }),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j?.reauthToken) {
+    throw new Error(j?.error || "Could not confirm your PIN.");
+  }
+  return j.reauthToken as string;
+}
+
 export async function isPlatformBiometricsSupported(): Promise<boolean> {
   if (
     typeof window === "undefined" ||
@@ -47,7 +84,9 @@ export async function registerWebBiometricPasskey(label = "This Device") {
     throw new Error(opt.error || "Could not start biometric setup.");
   }
 
-  const cred = (await navigator.credentials.create({
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.create({
     publicKey: {
       challenge: b64urlToBuf(opt.challenge),
       rp: { id: opt.rpId, name: opt.rpName || "SSE Vault" },
@@ -74,6 +113,9 @@ export async function registerWebBiometricPasskey(label = "This Device") {
       timeout: 60_000,
     },
   })) as PublicKeyCredential | null;
+  } catch (err) {
+    throw friendlyWebAuthnError(err, "register");
+  }
 
   if (!cred) throw new Error("Biometric setup was cancelled.");
 
@@ -100,6 +142,17 @@ export async function registerWebBiometricPasskey(label = "This Device") {
       publicKeySpkiBase64: bufToB64(spki),
       algorithm,
       label,
+      attachment: (cred as PublicKeyCredential & { authenticatorAttachment?: string | null })
+        .authenticatorAttachment === "cross-platform"
+        ? "cross-platform"
+        : (cred as PublicKeyCredential & { authenticatorAttachment?: string | null })
+              .authenticatorAttachment === "platform"
+          ? "platform"
+          : null,
+      transports:
+        typeof (resp as { getTransports?: () => string[] }).getTransports === "function"
+          ? (resp as { getTransports: () => string[] }).getTransports().filter((t) => /^[a-z-]{2,16}$/.test(t))
+          : [],
     }),
   });
   const saved = await saveRes.json();
@@ -117,7 +170,9 @@ export async function unlockWithWebBiometrics() {
     throw new Error("Biometric unlock is not enabled on this account.");
   }
 
-  const assertion = (await navigator.credentials.get({
+  let assertion: PublicKeyCredential | null;
+  try {
+    assertion = (await navigator.credentials.get({
     publicKey: {
       challenge: b64urlToBuf(opt.challenge),
       rpId: opt.rpId,
@@ -129,6 +184,9 @@ export async function unlockWithWebBiometrics() {
       timeout: 60_000,
     },
   })) as PublicKeyCredential | null;
+  } catch (err) {
+    throw friendlyWebAuthnError(err, "authenticate");
+  }
 
   if (!assertion) throw new Error("Biometric verification cancelled.");
   const resp = assertion.response as AuthenticatorAssertionResponse;

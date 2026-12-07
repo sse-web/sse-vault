@@ -28,6 +28,7 @@ import {
   type ImportEntry,
 } from "@/lib/import-schema";
 import { logVaultActivity } from "@/lib/activity";
+import { RATE_RULES, rateLimitResponse } from "@/lib/rate-limit";
 import type { StoredSecurityCode, VaultItemDTO } from "@/lib/vault-types";
 
 export const runtime = "nodejs";
@@ -105,6 +106,9 @@ export async function POST(req: Request) {
   const guard = await requireUnlockedVaultSession(req);
   if (!guard.ok) return guard.response;
   const ctx = guard.session;
+
+  const rl = await rateLimitResponse(RATE_RULES.backupImport, ctx.userId);
+  if (rl) return rl;
 
   let body = await req.json().catch(() => null);
   let backupMeta: {

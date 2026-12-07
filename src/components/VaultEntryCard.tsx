@@ -1,5 +1,6 @@
 "use client";
 
+import { SafeLink } from "@/components/SafeLink";
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -272,15 +273,14 @@ export function VaultEntryCard({
               )}
             </div>
 
-            <a
+            <SafeLink
               href={item.url}
-              target="_blank"
-              rel="noreferrer"
+              label={item.appName}
               className="vault-text-muted mt-0.5 inline-flex max-w-full items-center gap-1 font-mono text-[11px] hover:text-amber-500 hover:underline"
             >
               <span className="truncate">{item.url}</span>
               <ExternalLink className="h-3 w-3 shrink-0" />
-            </a>
+            </SafeLink>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">

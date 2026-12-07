@@ -7,6 +7,15 @@ export interface StoredWebAuthnCredential {
   algorithm: number;
   label: string;
   createdAt: string;
+  /** Optional metadata (absent on credentials registered before Phase 2). */
+  lastUsedAt?: string | null;
+  useCount?: number;
+  /** Last authenticator signature counter seen (0 for authenticators that do not count). */
+  signCount?: number;
+  attachment?: "platform" | "cross-platform" | null;
+  transports?: string[];
+  /** Device label of the SSE Vault session that registered it. */
+  createdFrom?: string | null;
 }
 
 export const WEBAUTHN_CHALLENGE_COOKIE = "sse_vault_webauthn_ch";
@@ -89,4 +98,69 @@ export function verifyWebAuthnAssertion(params: {
   } catch {
     return false;
   }
+}
+
+/** Stable, opaque public id for a credential (the raw credential id is not exposed in lists). */
+export function passkeyPublicId(credentialId: string): string {
+  return crypto.createHash("sha256").update(`passkey:${credentialId}`, "utf8").digest("hex").slice(0, 24);
+}
+
+export function isValidPasskeyPublicId(id: unknown): id is string {
+  return typeof id === "string" && /^[0-9a-f]{24}$/.test(id);
+}
+
+export function algorithmName(alg: number): string {
+  if (alg === -7) return "ES256 (ECDSA P-256)";
+  if (alg === -257) return "RS256 (RSA)";
+  if (alg === -8) return "EdDSA";
+  return `COSE ${alg}`;
+}
+
+export interface PasskeyDTO {
+  id: string;
+  label: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  useCount: number;
+  attachment: "platform" | "cross-platform" | null;
+  transports: string[];
+  algorithm: string;
+  createdFrom: string | null;
+}
+
+/** Public view: never includes the public key or raw credential id. */
+export function toPasskeyDTO(c: StoredWebAuthnCredential): PasskeyDTO {
+  return {
+    id: passkeyPublicId(c.credentialId),
+    label: c.label,
+    createdAt: c.createdAt,
+    lastUsedAt: c.lastUsedAt ?? null,
+    useCount: c.useCount ?? 0,
+    attachment: c.attachment ?? null,
+    transports: Array.isArray(c.transports) ? c.transports.slice(0, 6) : [],
+    algorithm: algorithmName(c.algorithm),
+    createdFrom: c.createdFrom ?? null,
+  };
+}
+
+/** Signature counter from authenticatorData (bytes 33-36, big endian). */
+export function readSignCount(authenticatorDataBase64Url: string): number | null {
+  try {
+    const buf = Buffer.from(authenticatorDataBase64Url, "base64url");
+    if (buf.length < 37) return null;
+    return buf.readUInt32BE(33);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cloned-authenticator heuristic (WebAuthn L2 7.2 step 21). Authenticators that
+ * never count (synced passkeys, many platform authenticators) always report 0,
+ * so a 0 -> 0 sequence is fine. Anything that fails to increase once counting
+ * has started is rejected.
+ */
+export function signCountRegressed(stored: number, received: number): boolean {
+  if (stored === 0 && received === 0) return false;
+  return received <= stored;
 }

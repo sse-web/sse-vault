@@ -17,6 +17,7 @@ function matches(doc: Doc, filter: Doc): boolean {
           case "$gte": return a >= b;
           case "$lt": return a < b;
           case "$lte": return a <= b;
+          case "$in": return (arg as unknown[]).some((x) => toCmp(x) === a);
           default: throw new Error("unsupported op " + op);
         }
       });
@@ -33,6 +34,9 @@ export function fakeCollection() {
     async createIndex() { return "ok"; },
     async insertOne(d: Doc) {
       if (d.sidHash && docs.some((x) => x.sidHash === d.sidHash)) throw new Error("dup");
+      if (d.dedupeKey && docs.some((x) => x.userId === d.userId && x.dedupeKey === d.dedupeKey)) {
+        throw Object.assign(new Error("dup"), { code: 11000 });
+      }
       const doc = { _id: ++seq, ...d };
       docs.push(doc);
       return { insertedId: doc._id };
@@ -60,11 +64,13 @@ export function fakeCollection() {
         const base: Doc = {};
         for (const [k, v] of Object.entries(filter)) if (typeof v !== "object") base[k] = v;
         const created: Doc = { _id: filter._id ?? ++seq, ...base, ...(update.$setOnInsert || {}) };
+        for (const [k, v] of Object.entries(update.$set || {})) created[k] = v;
         docs.push(created);
         d = created;
       }
       if (!d) return { matchedCount: 0, modifiedCount: 0 };
       Object.assign(d as Doc, update.$set || {});
+      for (const [k, v] of Object.entries(update.$inc || {})) (d as Doc)[k] = ((d as Doc)[k] || 0) + (v as number);
       return { matchedCount: 1, modifiedCount: 1 };
     },
     async updateMany(filter: Doc, update: Doc) {

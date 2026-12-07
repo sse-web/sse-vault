@@ -10,6 +10,8 @@ import {
 } from "@/lib/backup-crypto";
 import { validateBackupEntries } from "@/lib/import-schema";
 import { logVaultActivity } from "@/lib/activity";
+import { RATE_RULES, rateLimitResponse } from "@/lib/rate-limit";
+import { notify } from "@/lib/notifications";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +35,8 @@ export async function POST(req: Request) {
   const guard = await requireUnlockedVaultSession(req);
   if (!guard.ok) return guard.response;
   const ctx = guard.session;
+  const limited = await rateLimitResponse(RATE_RULES.backupVerify, ctx.userId);
+  if (limited) return limited;
 
   const parsedBody = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsedBody.success) {
@@ -95,6 +99,9 @@ export async function POST(req: Request) {
   } catch (err) {
     if (err instanceof BackupError) {
       await logVaultActivity(ctx.userId, "backup_failed", `Backup verification failed (${err.code})`);
+      if (err.code === "BACKUP_WRONG_PASSPHRASE" || err.code === "BACKUP_WRONG_PASSPHRASE_OR_CORRUPTED") {
+        await maybeAlertRepeatedBackupFailures(ctx);
+      }
       return NextResponse.json(
         {
           ok: false,
@@ -112,5 +119,26 @@ export async function POST(req: Request) {
       { error: "Could not verify this backup.", code: "BACKUP_UNKNOWN" },
       { status: 500, headers: NO_CACHE }
     );
+  }
+}
+
+/** 5+ wrong backup passphrases in 10 minutes is worth telling the owner about. */
+async function maybeAlertRepeatedBackupFailures(ctx: { userId: string; email: string; name: string }) {
+  try {
+    const { checkRateLimit } = await import("@/lib/rate-limit");
+    const r = await checkRateLimit({ scope: "backup-wrong-passphrase", limit: 5, windowMs: 10 * 60 * 1000 }, ctx.userId);
+    if (!r.allowed) {
+      void notify({
+        userId: ctx.userId,
+        email: ctx.email,
+        name: ctx.name,
+        type: "suspicious_activity",
+        dedupeKey: `backup_wrong_pass:${Math.floor(Date.now() / 3_600_000)}`,
+        title: "Repeated wrong backup passphrases",
+        body: "Several wrong passphrases were entered while opening an encrypted backup. If this was not you, sign out unknown devices.",
+      });
+    }
+  } catch {
+    /* best effort */
   }
 }

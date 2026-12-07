@@ -6,6 +6,8 @@ import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
 import { serializeVaultDoc } from "@/lib/vault-serializer";
 import { serializeVaultItemsToCsv } from "@/lib/import-parser";
+import { RATE_RULES, rateLimitResponse } from "@/lib/rate-limit";
+import { notify } from "@/lib/notifications";
 import {
   BackupError,
   MIN_BACKUP_PASSPHRASE_LENGTH,
@@ -83,6 +85,15 @@ export async function GET(req: Request) {
     "export",
     `Exported ${serialized.length} item(s) as ${format.toUpperCase()}`
   );
+  void notify({
+    userId: ctx.userId,
+    email: ctx.email,
+    name: ctx.name,
+    type: "backup_exported",
+    dedupeKey: `backup_exported:${Math.floor(Date.now() / 600_000)}`,
+    title: "An encrypted backup was created",
+    body: "An encrypted .ssevault backup of your vault was downloaded. If you did not do this, sign out unknown devices and change your Vault PIN.",
+  });
   void maybeSendExportAlert({
     userId: ctx.userId,
     email: ctx.email,
@@ -144,6 +155,9 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+
+  const rl = await rateLimitResponse(RATE_RULES.backupExport, ctx.userId);
+  if (rl) return rl;
 
   const serialized = await loadExportEntries(ctx.userId, parsed.data.ids);
   const stamp = new Date().toISOString().slice(0, 10);
