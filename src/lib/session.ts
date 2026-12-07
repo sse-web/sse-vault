@@ -10,6 +10,8 @@ export interface VaultUserSession {
   sseRole: string;
   scopes: string[];
   accountsUrl: string;
+  /** Opaque public id of this session in the server-side session registry. */
+  sessionId: string;
 }
 
 export async function getVaultSession(): Promise<VaultUserSession | null> {
@@ -29,5 +31,6 @@ export async function getVaultSession(): Promise<VaultUserSession | null> {
         ? session.scopes
         : ["openid", "profile", "email", "offline_access"],
     accountsUrl: getAccountsBaseUrl(),
+    sessionId: session.sessionId,
   };
 }

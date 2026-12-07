@@ -1,7 +1,8 @@
-import { API_BASE } from "./config";
+import { API_BASE, APP_VERSION } from "./config";
 import type {
   ActivityEvent,
   Category,
+  DeviceSession,
   ItemInput,
   PinStatus,
   TrashedItem,
@@ -34,6 +35,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     "x-sse-client": "native",
+    "x-sse-app-version": APP_VERSION,
     ...(init.body ? { "Content-Type": "application/json" } : {}),
     ...((init.headers as Record<string, string>) || {}),
   };
@@ -55,6 +57,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, data);
   }
   return data as T;
+}
+
+/** Error text plus the server's recovery guidance (backup errors carry one). */
+export function describeError(e: unknown): string {
+  const err = e as ApiError;
+  const guidance = typeof err?.data?.guidance === "string" ? err.data.guidance : "";
+  const details: string[] = Array.isArray(err?.data?.details) ? err.data.details.slice(0, 5) : [];
+  return [err?.message || "Something went wrong.", ...details, guidance].filter(Boolean).join("\n\n");
 }
 
 export interface MeResponse {
@@ -83,11 +93,13 @@ export const api = {
       headers: {
         "Content-Type": "application/json",
         "x-sse-client": "native",
+        "x-sse-app-version": APP_VERSION,
         Authorization: `Bearer ${tokens.session}`,
         "x-vault-pin-token": tokens.pin || "",
       },
       body: JSON.stringify({ passphrase, ids }),
     });
+    if (res.status === 401) handlers.onUnauthorized?.();
     if (!res.ok) {
       const j = await res.json().catch(() => null);
       throw new ApiError(j?.error || "Encrypted export failed.", res.status, j);
@@ -146,6 +158,25 @@ export const api = {
       body: JSON.stringify({ itemId, expiresMinutes }),
     }),
   logout: () => request("/api/auth/logout", { method: "POST" }).catch(() => null),
+  devices: async () => {
+    const res = await request<{ sessions?: DeviceSession[]; currentSessionId?: string }>("/api/vault/devices");
+    return {
+      sessions: Array.isArray(res?.sessions) ? res.sessions : [],
+      currentSessionId: res?.currentSessionId ?? null,
+    };
+  },
+  revokeDevice: (id: string) =>
+    request<{ ok: boolean }>(`/api/vault/devices/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  revokeOtherDevices: () =>
+    request<{ ok: boolean; revokedCount: number }>("/api/vault/devices/revoke-others", {
+      method: "POST",
+      body: "{}",
+    }),
+  verifyBackup: (encryptedBackup: string, passphrase: string) =>
+    request<any>("/api/vault/backup/verify", {
+      method: "POST",
+      body: JSON.stringify({ encryptedBackup, passphrase }),
+    }),
   pin: (body: Record<string, unknown>) =>
     request<{ ok: boolean; pinStatus: PinStatus; pinToken?: string }>("/api/vault/pin", {
       method: "POST",

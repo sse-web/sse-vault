@@ -6,6 +6,7 @@ import {
   SESSION_COOKIE,
   decryptCookiePayload,
   encryptCookiePayload,
+  getSession,
   getAccountsBaseUrl,
   getAppBaseUrl,
   getCookieSecurityOptions,
@@ -15,6 +16,12 @@ import {
 } from "@/lib/auth";
 import { migrateAndDropBetterAuthCollections } from "@/lib/legacy-auth-cleanup";
 import { logVaultActivity } from "@/lib/activity";
+import {
+  SESSION_MAX_AGE_MS,
+  registerSession,
+  revokeSession,
+} from "@/lib/session-registry";
+import { describeDevice } from "@/lib/device-info";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +32,8 @@ interface OAuthStatePayload {
   nextPath: string;
   mobile?: boolean;
   pinReset?: boolean;
+  replaceSession?: string | null;
+  device?: { name?: string; platform?: string; appVersion?: string | null } | null;
   redirectUri?: string;
   requestedScopes?: string[];
   createdAt: number;
@@ -135,22 +144,81 @@ export async function GET(req: Request) {
     console.error("[Auth Callback] Legacy Better Auth cleanup warning:", err);
   }
 
-  await logVaultActivity(
-    sub,
-    "sign_in",
-    saved.pinReset
-      ? "Re-authenticated via SSE Accounts for Vault PIN reset"
-      : saved.mobile
-        ? "Signed in on SSE Vault Android app"
-        : "Signed in on SSE Vault web"
-  );
-
   const picture =
     typeof claims.picture === "string"
       ? claims.picture
       : typeof claims.image === "string"
         ? claims.image
         : null;
+
+  // Register the session server-side BEFORE issuing a token. If the registry is
+  // unavailable the sign-in fails closed rather than minting an unrevocable token.
+  const reqHeaders = req.headers;
+  const hints = {
+    userAgent: reqHeaders.get("user-agent"),
+    ip: reqHeaders.get("x-forwarded-for") || reqHeaders.get("x-real-ip"),
+    native: Boolean(saved.mobile),
+  };
+  let registered;
+  try {
+    registered = await registerSession({
+      userId: sub,
+      native: Boolean(saved.mobile),
+      hints,
+      deviceHints: saved.mobile
+        ? {
+            deviceName: saved.device?.name,
+            platform: saved.device?.platform,
+            appVersion: saved.device?.appVersion,
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error(
+      "[Auth Callback] Session registration failed:",
+      err instanceof Error ? err.name : "unknown"
+    );
+    return fail("Could not start a secure session. Please try again.");
+  }
+
+  // Re-authentication on the same browser (e.g. PIN reset) replaces the old
+  // session instead of leaving an orphaned, still-active registry entry.
+  // (revokeSession filters on the authenticated user id, so a crafted
+  // replace_session value can never end someone else's session.)
+  try {
+    if (!saved.mobile) {
+      const previous = await getSession();
+      if (previous && previous.user.sub === sub) {
+        await revokeSession(sub, previous.sessionId, "replaced");
+      }
+    } else if (saved.replaceSession) {
+      await revokeSession(sub, saved.replaceSession, "replaced");
+    }
+  } catch {
+    /* non-fatal */
+  }
+
+  const deviceLabel = describeDevice({
+    userAgent: hints.userAgent,
+    native: Boolean(saved.mobile),
+    hints: saved.mobile
+      ? {
+          deviceName: saved.device?.name,
+          platform: saved.device?.platform,
+          appVersion: saved.device?.appVersion,
+        }
+      : null,
+  }).deviceName;
+
+  await logVaultActivity(
+    sub,
+    "sign_in",
+    saved.pinReset
+      ? `Re-authenticated via SSE Accounts for Vault PIN reset (${deviceLabel})`
+      : saved.mobile
+        ? `Signed in on SSE Vault app (${deviceLabel})`
+        : `Signed in on SSE Vault web (${deviceLabel})`
+  );
 
   const sessionPayload: StoredVaultSession = {
     user: {
@@ -173,8 +241,10 @@ export async function GET(req: Request) {
         : Array.isArray(saved.requestedScopes) && saved.requestedScopes.length > 0
           ? saved.requestedScopes
           : ["openid", "profile", "email", "offline_access"],
-    expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 30,
+    expiresAt: registered.expiresAt,
     pinResetFreshAt: saved.pinReset ? Date.now() : null,
+    sid: registered.sid,
+    iat: registered.iat,
   };
 
   const baseTarget =
@@ -206,7 +276,7 @@ export async function GET(req: Request) {
   res.cookies.set(
     SESSION_COOKIE,
     encryptCookiePayload(sessionPayload),
-    getCookieSecurityOptions(60 * 60 * 24 * 30)
+    getCookieSecurityOptions(Math.floor(SESSION_MAX_AGE_MS / 1000))
   );
   return res;
 }

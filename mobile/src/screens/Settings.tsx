@@ -50,7 +50,7 @@ const AUTO_LOCK: { m: number; label: string }[] = [
   { m: 0, label: "Only when closed" },
 ];
 
-export default function Settings({ onImport, onTrash, onArchive }: { onImport: () => void; onTrash: () => void; onArchive: () => void }) {
+export default function Settings({ onImport, onTrash, onArchive, onDevices }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void }) {
   const {
     user,
     pinStatus,
@@ -146,8 +146,8 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
   }, [offline]);
 
   const doEncryptedExport = async () => {
-    if (encPass.trim().length < 6) {
-      Alert.alert("Short passphrase", "Passphrase must be at least 6 characters.");
+    if (encPass.trim().length < 8) {
+      Alert.alert("Short passphrase", "Passphrase must be at least 8 characters. It cannot be recovered if you forget it.");
       return;
     }
     setEncBusy(true);
@@ -542,9 +542,15 @@ export default function Settings({ onImport, onTrash, onArchive }: { onImport: (
             onPress={offline ? undefined : onTrash}
           />
           <SettingsRow
+            icon="phone-portrait-outline"
+            title="Devices & sessions"
+            subtitle="See where you are signed in and sign devices out"
+            onPress={offline ? undefined : onDevices}
+          />
+          <SettingsRow
             icon="shield-checkmark-outline"
             title="Export encrypted (.ssevault)"
-            subtitle="AES-256-GCM passphrase-protected backup"
+            subtitle="AES-256-GCM backup with integrity check"
             onPress={offline ? undefined : () => setEncModal(true)}
           />
           <SettingsRow

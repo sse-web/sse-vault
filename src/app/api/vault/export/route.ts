@@ -6,7 +6,12 @@ import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
 import { serializeVaultDoc } from "@/lib/vault-serializer";
 import { serializeVaultItemsToCsv } from "@/lib/import-parser";
-import { encryptVaultBackup } from "@/lib/backup-crypto";
+import {
+  BackupError,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
+  buildBackupPlaintext,
+  encryptVaultBackup,
+} from "@/lib/backup-crypto";
 import { logVaultActivity } from "@/lib/activity";
 import { sendVaultExportAlertEmail } from "@/lib/sse-email";
 
@@ -116,7 +121,13 @@ export async function GET(req: Request) {
 }
 
 const encryptedExportSchema = z.object({
-  passphrase: z.string().min(6, "Passphrase must be at least 6 characters.").max(200),
+  passphrase: z
+    .string()
+    .min(
+      MIN_BACKUP_PASSPHRASE_LENGTH,
+      `Passphrase must be at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
+    )
+    .max(200),
   ids: z.array(z.string()).max(500).optional(),
 });
 
@@ -136,20 +147,46 @@ export async function POST(req: Request) {
 
   const serialized = await loadExportEntries(ctx.userId, parsed.data.ids);
   const stamp = new Date().toISOString().slice(0, 10);
-  const plaintext = JSON.stringify({
-    exportedAt: new Date().toISOString(),
-    owner: { name: ctx.name, email: ctx.email },
-    totalEntries: serialized.length,
+  const plaintext = buildBackupPlaintext({
     entries: serialized,
+    owner: { name: ctx.name, email: ctx.email },
   });
 
-  const envelope = encryptVaultBackup(plaintext, parsed.data.passphrase);
+  let envelope;
+  try {
+    envelope = await encryptVaultBackup(plaintext, parsed.data.passphrase, {
+      entryCount: serialized.length,
+    });
+  } catch (err) {
+    if (err instanceof BackupError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, guidance: err.guidance },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    console.error("Encrypted export failed:", err instanceof Error ? err.name : "unknown");
+    return NextResponse.json(
+      { error: "Could not create the encrypted backup." },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   await logVaultActivity(
     ctx.userId,
-    "export",
-    `Exported ${serialized.length} item(s) as encrypted .ssevault backup`
+    "backup_export",
+    `Exported ${serialized.length} item(s) as encrypted .ssevault backup (v${envelope.version})`
   );
+  // Only the TIMESTAMP is recorded (used by the Security Dashboard to nudge
+  // users who have never made a backup). No content, no passphrase.
+  try {
+    const { vaultPinConfigs } = await getVaultCollections();
+    await vaultPinConfigs.updateOne(
+      { ownerUserId: ctx.userId },
+      { $set: { lastEncryptedBackupAt: new Date() } }
+    );
+  } catch {
+    /* non-fatal */
+  }
   void maybeSendExportAlert({
     userId: ctx.userId,
     email: ctx.email,

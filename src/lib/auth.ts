@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { cookies, headers } from "next/headers";
+import { validateSession, type RequestHints } from "./session-registry";
 
 export const SESSION_COOKIE = "sse_vault_session";
 export const OAUTH_STATE_COOKIE = "sse_vault_oauth_state";
@@ -21,6 +22,21 @@ export interface StoredVaultSession {
   scopes?: string[];
   expiresAt: number;
   pinResetFreshAt?: number | null;
+  /**
+   * Server-side session id (registry key). Absent on sessions issued before the
+   * session registry existed; those are adopted lazily (see session-registry.ts).
+   */
+  sid?: string;
+  /** Issued-at (ms). Absent on legacy sessions. */
+  iat?: number;
+}
+
+/** A session that passed both decryption AND server-side registry validation. */
+export interface ActiveVaultSession extends StoredVaultSession {
+  /** Opaque public id of this session in the registry (safe to expose). */
+  sessionId: string;
+  /** True when this token pre-dates the registry (adopted on first use). */
+  legacySession: boolean;
 }
 
 function normalizeUrl(raw?: string | null): string {
@@ -124,7 +140,32 @@ export async function isNativeClient(): Promise<boolean> {
   }
 }
 
-export async function getSession(): Promise<StoredVaultSession | null> {
+/** Reads non-secret request metadata used for session/device bookkeeping. */
+export async function readRequestHints(): Promise<RequestHints> {
+  try {
+    const h = await headers();
+    return {
+      userAgent: h.get("user-agent"),
+      ip: h.get("x-forwarded-for") || h.get("x-real-ip"),
+      native: h.get("x-sse-client") === "native",
+      appVersion: h.get("x-sse-app-version"),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Returns the current session only if BOTH hold:
+ *  1. the encrypted payload decrypts and has not expired, and
+ *  2. the server-side session registry still lists it as active
+ *     (so a revoked session is rejected immediately, even though its token
+ *     would otherwise still decrypt fine).
+ *
+ * Throws if the registry cannot be reached (fail closed). Callers that need to
+ * distinguish "not signed in" from "temporarily unavailable" can catch it.
+ */
+export async function getSession(): Promise<ActiveVaultSession | null> {
   const jar = await cookies();
   let raw = jar.get(SESSION_COOKIE)?.value;
   if (!raw) {
@@ -140,7 +181,18 @@ export async function getSession(): Promise<StoredVaultSession | null> {
   const session = decryptCookiePayload<StoredVaultSession>(raw);
   if (!session || !session.user?.sub) return null;
   if (session.expiresAt && Date.now() > session.expiresAt) return null;
-  return session;
+
+  const validated = await validateSession({
+    payload: session,
+    rawToken: raw,
+    hints: await readRequestHints(),
+  });
+  if (!validated) return null;
+  return {
+    ...session,
+    sessionId: validated.publicId,
+    legacySession: validated.legacy,
+  };
 }
 
 export function getCookieSecurityOptions(maxAgeSeconds: number) {

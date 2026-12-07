@@ -24,12 +24,14 @@ import Import from "./src/screens/Import";
 import Settings from "./src/screens/Settings";
 import Trash from "./src/screens/Trash";
 import Archive from "./src/screens/Archive";
+import Devices from "./src/screens/Devices";
 import { WhatsNewModal, useWhatsNewAutoOpen } from "./src/WhatsNew";
 
 type Tab = "vault" | "auth" | "security" | "settings";
 type Overlay =
   | { kind: "detail"; id: string; prev?: Overlay }
   | { kind: "domain"; domainKey: string }
+  | { kind: "devices" }
   | {
       kind: "form";
       id?: string;
@@ -289,6 +291,8 @@ function Main() {
     body = <Import onClose={back} />;
   } else if (overlay?.kind === "trash") {
     body = <Trash onBack={back} />;
+  } else if (overlay?.kind === "devices") {
+    body = <Devices onBack={back} />;
   } else if (overlay?.kind === "archive") {
     body = <Archive onBack={back} onOpen={(id) => openDetail(id, overlay)} />;
   } else {
@@ -323,6 +327,7 @@ function Main() {
               onImport={() => setOverlay({ kind: "import" })}
               onTrash={() => setOverlay({ kind: "trash" })}
               onArchive={() => setOverlay({ kind: "archive" })}
+              onDevices={() => setOverlay({ kind: "devices" })}
             />
           )}
         </Enter>

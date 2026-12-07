@@ -126,6 +126,27 @@ export interface VaultUser {
   email: string;
   image: string | null;
   sseRole: string;
+  /** Opaque id of this device's session in the server-side session registry. */
+  sessionId?: string;
+}
+
+export interface DeviceSession {
+  id: string;
+  current: boolean;
+  status: "active" | "revoked" | "expired";
+  client: "web" | "native" | "desktop";
+  platform: string;
+  deviceType: "mobile" | "tablet" | "desktop" | "unknown";
+  deviceName: string;
+  browser: string | null;
+  appVersion: string | null;
+  ipHint: string | null;
+  createdAt: string;
+  createdApproximate: boolean;
+  lastActiveAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
 }
 
 export interface ItemInput {

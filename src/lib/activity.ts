@@ -4,6 +4,13 @@ import type { VaultActivityDTO } from "./vault-types";
 
 export type VaultActivityEvent =
   | "sign_in"
+  | "sign_out"
+  | "session_revoked"
+  | "sessions_revoked_all"
+  | "backup_export"
+  | "backup_verify"
+  | "backup_import"
+  | "backup_failed"
   | "pin_setup"
   | "pin_unlock"
   | "pin_failed"
