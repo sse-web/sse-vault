@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import * as LocalAuth from "expo-local-authentication";
 import { api, ApiError, setApiHandlers, tokens } from "./api";
-import { API_BASE, APP_SCHEME } from "./config";
+import { API_BASE, APP_SCHEME, APP_VERSION } from "./config";
 import { clearOffline, hasOffline, loadOffline, rememberPin, verifyOfflinePin } from "./offline";
 import { clearAutofillData } from "./autofill";
 import type { PinStatus, VaultUser } from "./types";
@@ -54,6 +54,17 @@ interface AuthCtx {
   disableBiometrics: () => Promise<void>;
   setAutoLock: (minutes: number) => Promise<void>;
   clearError: () => void;
+}
+
+/** Untrusted display labels so this device is recognisable in "Devices & sessions". */
+function deviceQuery(): string {
+  const model = (Platform.constants as { Model?: string } | undefined)?.Model;
+  const name = model || (Platform.OS === "ios" ? "iPhone / iPad" : "Android device");
+  return (
+    `&device_name=${encodeURIComponent(name)}` +
+    `&platform=${encodeURIComponent(Platform.OS)}` +
+    `&app_version=${encodeURIComponent(APP_VERSION)}`
+  );
 }
 
 const Ctx = createContext<AuthCtx>(null as unknown as AuthCtx);
@@ -158,7 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setError(null);
     try {
       const result = await WebBrowser.openAuthSessionAsync(
-        `${API_BASE}/api/auth/login?mobile=1`,
+        `${API_BASE}/api/auth/login?mobile=1${deviceQuery()}`,
         `${APP_SCHEME}://auth`
       );
       if (result.type !== "success") return;
@@ -180,7 +191,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setError(null);
     try {
       const result = await WebBrowser.openAuthSessionAsync(
-        `${API_BASE}/api/auth/login?mobile=1&pin_reset=1`,
+        `${API_BASE}/api/auth/login?mobile=1&pin_reset=1${deviceQuery()}${
+          user?.sessionId ? `&replace_session=${encodeURIComponent(user.sessionId)}` : ""
+        }`,
         `${APP_SCHEME}://auth`
       );
       if (result.type !== "success") return;

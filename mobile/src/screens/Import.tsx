@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
-import { api } from "../api";
+import { api, describeError } from "../api";
 import { useVault } from "../vault";
 import { parsePasswordImportFile, type ImportParseResult } from "../lib/import-parser";
 import { Button, Card, Chip, Field, IconButton, StatBox } from "../ui";
@@ -72,7 +72,7 @@ export default function Import({ onClose }: { onClose: () => void }) {
       });
       setSummary(res.summary);
     } catch (e) {
-      Alert.alert("Could not unlock backup", (e as Error).message);
+      Alert.alert("Could not unlock backup", describeError(e));
     } finally {
       setBusy(false);
     }
@@ -103,7 +103,7 @@ export default function Import({ onClose }: { onClose: () => void }) {
         setEncRaw(null);
         setSummary(null);
       } catch (e) {
-        Alert.alert("Import failed", (e as Error).message);
+        Alert.alert("Import failed", describeError(e));
       } finally {
         setBusy(false);
       }

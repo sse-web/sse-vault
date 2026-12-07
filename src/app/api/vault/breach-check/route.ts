@@ -3,16 +3,68 @@ import { NextResponse } from "next/server";
 import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
 import { serializeVaultDoc } from "@/lib/vault-serializer";
+import type { StoredBreachSummaryDTO } from "@/lib/device-types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_CACHE = { "Cache-Control": "no-store" };
+/** Re-use the last result instead of hammering HIBP if checked very recently. */
+const COOLDOWN_MS = 30_000;
+const HIBP_TIMEOUT_MS = 8_000;
+
+function readStored(doc: Record<string, unknown> | null): StoredBreachSummaryDTO | null {
+  const raw = doc?.lastBreachCheck as Record<string, unknown> | undefined;
+  if (!raw || typeof raw !== "object") return null;
+  const checkedAt = raw.checkedAt ? new Date(raw.checkedAt as string | Date) : null;
+  if (!checkedAt || Number.isNaN(checkedAt.getTime())) return null;
+  const compromised = Array.isArray(raw.compromised)
+    ? (raw.compromised as Array<Record<string, unknown>>)
+        .filter((c) => typeof c?.id === "string" && Number.isFinite(Number(c.count)))
+        .map((c) => ({ id: String(c.id), count: Number(c.count) }))
+    : [];
+  return {
+    checkedAt: checkedAt.toISOString(),
+    checkedCount: Number(raw.checkedCount || 0),
+    compromised,
+    uncheckedCount: Number(raw.uncheckedCount || 0),
+    status: raw.status === "partial" ? "partial" : "complete",
+  };
+}
+
+/** GET: the last stored breach-check summary (no network call, no passwords). */
+export async function GET(req: Request) {
+  const guard = await requireUnlockedVaultSession(req);
+  if (!guard.ok) return guard.response;
+  const { vaultPinConfigs } = await getVaultCollections();
+  const cfg = await vaultPinConfigs.findOne({ ownerUserId: guard.session.userId });
+  return NextResponse.json(
+    { ok: true, last: readStored(cfg as Record<string, unknown> | null) },
+    { headers: NO_CACHE }
+  );
+}
+
+/**
+ * POST: runs a HIBP k-anonymity check. Only the first 5 hex chars of each
+ * SHA-1 are sent to HIBP; plaintext passwords and full hashes never leave the
+ * server. A request that fails is reported as UNCHECKED, never as "safe".
+ */
 export async function POST(req: Request) {
   const guard = await requireUnlockedVaultSession(req);
   if (!guard.ok) return guard.response;
   const ctx = guard.session;
 
-  const { vaultItems } = await getVaultCollections();
+  const { vaultItems, vaultPinConfigs } = await getVaultCollections();
+
+  const cfg = await vaultPinConfigs.findOne({ ownerUserId: ctx.userId });
+  const previous = readStored(cfg as Record<string, unknown> | null);
+  if (previous && Date.now() - new Date(previous.checkedAt).getTime() < COOLDOWN_MS) {
+    return NextResponse.json(
+      { ok: true, cached: true, ...previous },
+      { headers: NO_CACHE }
+    );
+  }
+
   const docs = await vaultItems
     .find({
       ownerUserId: ctx.userId,
@@ -40,6 +92,7 @@ export async function POST(req: Request) {
   }
 
   const compromised: Array<{ id: string; count: number }> = [];
+  const uncheckedIds = new Set<string>();
   const prefixes = Array.from(prefixMap.entries());
 
   for (let i = 0; i < prefixes.length; i += 8) {
@@ -47,17 +100,18 @@ export async function POST(req: Request) {
     await Promise.all(
       batch.map(async ([prefix, entries]) => {
         try {
-          const res = await fetch(
-            `https://api.pwnedpasswords.com/range/${prefix}`,
-            {
-              headers: {
-                "Add-Padding": "true",
-                "User-Agent": "SSE-Vault-BreachCheck",
-              },
-              cache: "no-store",
-            }
-          );
-          if (!res.ok) return;
+          const res = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
+            headers: {
+              "Add-Padding": "true",
+              "User-Agent": "SSE-Vault-BreachCheck",
+            },
+            cache: "no-store",
+            signal: AbortSignal.timeout(HIBP_TIMEOUT_MS),
+          });
+          if (!res.ok) {
+            entries.forEach((e) => uncheckedIds.add(e.id));
+            return;
+          }
           const text = await res.text();
           const counts = new Map<string, number>();
           for (const line of text.split(/\r?\n/)) {
@@ -72,19 +126,30 @@ export async function POST(req: Request) {
             if (hits && hits > 0) compromised.push({ id: e.id, count: hits });
           }
         } catch {
-          /* skip timeout */
+          entries.forEach((e) => uncheckedIds.add(e.id));
         }
       })
     );
   }
 
-  return NextResponse.json(
-    {
-      ok: true,
-      checkedCount: passwordEntries.length,
-      compromised,
-      checkedAt: new Date().toISOString(),
-    },
-    { headers: { "Cache-Control": "no-store" } }
-  );
+  const checkedAt = new Date();
+  const summary: StoredBreachSummaryDTO = {
+    checkedAt: checkedAt.toISOString(),
+    checkedCount: passwordEntries.length - uncheckedIds.size,
+    compromised,
+    uncheckedCount: uncheckedIds.size,
+    status: uncheckedIds.size > 0 ? "partial" : "complete",
+  };
+
+  // Persist ONLY ids/counts/timestamps: no passwords, no hashes.
+  try {
+    await vaultPinConfigs.updateOne(
+      { ownerUserId: ctx.userId },
+      { $set: { lastBreachCheck: { ...summary, checkedAt } } }
+    );
+  } catch {
+    /* non-fatal */
+  }
+
+  return NextResponse.json({ ok: true, ...summary }, { headers: NO_CACHE });
 }

@@ -32,6 +32,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useVault } from "@/components/VaultContext";
+import { DeviceManager } from "@/components/DeviceManager";
 import { isPlatformBiometricsSupported, registerWebBiometricPasskey } from "@/lib/webauthn-client";
 import type { VaultActivityDTO } from "@/lib/vault-types";
 import { DEFAULT_SECURITY_QUESTIONS } from "@/lib/domain";
@@ -630,7 +631,7 @@ export default function VaultSettingsPage() {
       </section>
 
       {/* 2. Import & Export Passwords (Chrome, Firefox, Bitwarden, Safari, SSE Vault) */}
-      <section className="vault-card space-y-4 rounded-3xl p-5 sm:p-6">
+      <section id="backup" className="vault-card space-y-4 rounded-3xl p-5 sm:p-6">
         <div>
           <h2 className="vault-text-primary text-base font-extrabold">
             Import &amp; Export Passwords
@@ -928,6 +929,19 @@ export default function VaultSettingsPage() {
             </label>
           </div>
         )}
+      </section>
+
+      {/* Devices & sessions (server-side session registry) */}
+      <section id="devices" className="vault-card space-y-4 rounded-3xl p-5 sm:p-6">
+        <div>
+          <h2 className="vault-text-primary text-base font-extrabold">
+            Devices &amp; Sessions
+          </h2>
+          <p className="vault-text-muted mt-0.5 text-[11px]">
+            Browsers and apps signed in to your vault. Sign out anything you do not recognise.
+          </p>
+        </div>
+        <DeviceManager />
       </section>
 
       {/* 5. Privacy Preferences & Legal */}

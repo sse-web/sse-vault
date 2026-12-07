@@ -15,6 +15,7 @@ import {
   KeyRound,
   Lock,
   LogIn,
+  Monitor,
   LogOut,
   Moon,
   Plus,
@@ -320,6 +321,14 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
                             >
                               <Settings className="h-3.5 w-3.5" />
                               Vault Settings &amp; PIN
+                            </Link>
+                            <Link
+                              href="/vault/devices"
+                              onClick={() => setUserMenuOpen(false)}
+                              className="vault-text-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-amber-500/10"
+                            >
+                              <Monitor className="h-3.5 w-3.5" />
+                              Devices &amp; Sessions
                             </Link>
                             <button
                               type="button"

@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
-import { z } from "zod";
 import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
 import {
@@ -18,48 +17,23 @@ import {
 } from "@/lib/domain";
 import { serializeVaultDoc } from "@/lib/vault-serializer";
 import { resolveOAuthProviderDomain } from "@/lib/oauth-links";
-import { decryptVaultBackup } from "@/lib/backup-crypto";
+import {
+  BackupError,
+  decryptVaultBackup,
+  verifyBackupContents,
+} from "@/lib/backup-crypto";
+import {
+  importPayloadSchema,
+  validateBackupEntries,
+  type ImportEntry,
+} from "@/lib/import-schema";
+import { logVaultActivity } from "@/lib/activity";
 import type { StoredSecurityCode, VaultItemDTO } from "@/lib/vault-types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const NO_CACHE = { "Cache-Control": "no-store" };
-
-const importCodeSchema = z.union([
-  z.string().trim().min(1).max(128),
-  z.object({
-    code: z.string().trim().min(1).max(128),
-    used: z.boolean().optional().default(false),
-  }),
-]);
-
-const importEntrySchema = z.object({
-  entryType: z.enum(["login", "note", "card"]).optional().default("login"),
-  url: z.string().trim().max(300).optional().default(""),
-  label: z.string().trim().max(80).optional().default(""),
-  authType: z.enum(["password", "oauth"]).optional().default("password"),
-  oauthProvider: z.string().trim().max(60).optional().default(""),
-  oauthProviderDomain: z.string().trim().max(120).optional().default(""),
-  category: z
-    .enum(["personal", "work", "dev", "gaming", "finance", "social", "other"])
-    .optional()
-    .default("personal"),
-  hasPasskey: z.boolean().optional().default(false),
-  email: z.string().trim().max(160).optional().default(""),
-  username: z.string().trim().max(120).optional().default(""),
-  password: z.string().max(512).optional().default(""),
-  totpSecret: z.string().trim().max(512).optional().default(""),
-  securityCodes: z.array(importCodeSchema).max(100).optional().default([]),
-  notes: z.string().trim().max(5000).optional().default(""),
-  favorite: z.boolean().optional().default(false),
-});
-
-const importPayloadSchema = z.object({
-  mode: z.enum(["preview", "commit"]).default("preview"),
-  conflictStrategy: z.enum(["skip", "update", "duplicate"]).default("skip"),
-  entries: z.array(importEntrySchema).min(1).max(500),
-});
 
 type MatchStatus = "new" | "exact_duplicate" | "conflict" | "invalid";
 
@@ -87,7 +61,7 @@ function identitiesMatch(
 }
 
 function isExactDuplicate(
-  incoming: z.infer<typeof importEntrySchema>,
+  incoming: ImportEntry,
   existing: VaultItemDTO
 ): boolean {
   if (incoming.authType !== existing.authType) return false;
@@ -106,96 +80,68 @@ function isExactDuplicate(
   return samePassword && sameTotp && !hasNewCodes;
 }
 
+async function backupFailureResponse(err: unknown, userId: string) {
+  if (err instanceof BackupError) {
+    await logVaultActivity(userId, "backup_failed", `Backup restore rejected (${err.code})`);
+    return NextResponse.json(
+      {
+        error: err.message,
+        code: err.code,
+        guidance: err.guidance,
+        ...(err.details ? { details: err.details } : {}),
+      },
+      { status: 400, headers: NO_CACHE }
+    );
+  }
+  // Never echo unexpected error text (could contain request fragments).
+  console.error("Backup restore failed:", err instanceof Error ? err.name : "unknown");
+  return NextResponse.json(
+    { error: "Could not read this backup.", code: "BACKUP_UNKNOWN" },
+    { status: 500, headers: NO_CACHE }
+  );
+}
+
 export async function POST(req: Request) {
   const guard = await requireUnlockedVaultSession(req);
   if (!guard.ok) return guard.response;
   const ctx = guard.session;
 
   let body = await req.json().catch(() => null);
+  let backupMeta: {
+    version: 1 | 2;
+    createdAt: string | null;
+    checksumVerified: boolean;
+    lockedAtExportCount: number;
+  } | null = null;
+
   if (
     body &&
     typeof body === "object" &&
     typeof (body as Record<string, unknown>).encryptedBackup === "string"
   ) {
-    const rawEnc = String((body as Record<string, unknown>).encryptedBackup);
-    const pass = String((body as Record<string, unknown>).passphrase || "");
-    if (!pass.trim()) {
-      return NextResponse.json(
-        { error: "Enter the backup passphrase to unlock this .ssevault file." },
-        { status: 400, headers: NO_CACHE }
-      );
-    }
+    const b = body as Record<string, unknown>;
     try {
-      const decryptedJson = decryptVaultBackup(rawEnc, pass);
-      const parsedJson: unknown = JSON.parse(decryptedJson);
-      const rawList: unknown[] = Array.isArray(parsedJson)
-        ? parsedJson
-        : parsedJson &&
-            typeof parsedJson === "object" &&
-            Array.isArray((parsedJson as { entries?: unknown[] }).entries)
-          ? (parsedJson as { entries: unknown[] }).entries
-          : [];
-      const mapped = rawList
-        .filter(
-          (x: unknown): x is Record<string, unknown> =>
-            Boolean(x && typeof x === "object")
-        )
-        .slice(0, 500)
-        .map((x) => ({
-          entryType:
-            x.entryType === "note" || x.entryType === "card"
-              ? x.entryType
-              : "login",
-          url: String(
-            x.url ||
-              (x.domainKey
-                ? `https://${x.domainKey}`
-                : "https://secure-note.local")
-          ),
-          label: String(x.label || x.appName || ""),
-          authType: x.authType === "oauth" ? "oauth" : "password",
-          oauthProvider: String(x.oauthProvider || ""),
-          oauthProviderDomain: String(x.oauthProviderDomain || ""),
-          category: String(x.category || "personal"),
-          hasPasskey: Boolean(x.hasPasskey),
-          email: String(x.email || ""),
-          username: String(x.username || ""),
-          password: String(x.password || ""),
-          totpSecret: String(x.totpSecret || ""),
-          securityCodes: Array.isArray(x.securityCodes)
-            ? (x.securityCodes as unknown[])
-                .map((sc: unknown) =>
-                  typeof sc === "string"
-                    ? sc
-                    : sc &&
-                        typeof sc === "object" &&
-                        typeof (sc as Record<string, unknown>).code === "string"
-                      ? {
-                          code: String((sc as Record<string, unknown>).code),
-                          used: Boolean((sc as Record<string, unknown>).used),
-                        }
-                      : null
-                )
-                .filter(
-                  (
-                    item: string | { code: string; used: boolean } | null
-                  ): item is string | { code: string; used: boolean } =>
-                    item !== null
-                )
-            : [],
-          notes: String(x.notes || ""),
-          favorite: Boolean(x.favorite),
-        }));
+      // 1) format/version/header validation, 2) decrypt + authenticate,
+      // 3) integrity checksum, 4) validate EVERY entry (all-or-nothing).
+      const { plaintext, inspection } = await decryptVaultBackup(
+        String(b.encryptedBackup),
+        String(b.passphrase || "")
+      );
+      const verified = verifyBackupContents(plaintext, inspection);
+      const validated = validateBackupEntries(verified.entries);
+      backupMeta = {
+        version: verified.version,
+        createdAt: verified.createdAt,
+        checksumVerified: verified.checksumVerified,
+        lockedAtExportCount: validated.lockedAtExportCount,
+      };
       body = {
-        mode: (body as Record<string, unknown>).mode || "preview",
-        conflictStrategy: (body as Record<string, unknown>).conflictStrategy || "skip",
-        entries: mapped,
+        mode: b.mode || "preview",
+        conflictStrategy: b.conflictStrategy || "skip",
+        entries: validated.entries,
       };
     } catch (err) {
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : "Could not decrypt .ssevault backup." },
-        { status: 400, headers: NO_CACHE }
-      );
+      return backupFailureResponse(err, ctx.userId);
     }
   }
   const parsed = importPayloadSchema.safeParse(body);
@@ -225,7 +171,7 @@ export async function POST(req: Request) {
     status: MatchStatus;
     reason: string;
     matchedExistingId: string | null;
-    entry: z.infer<typeof importEntrySchema>;
+    entry: ImportEntry;
   }
 
   const evaluated: EvaluatedRow[] = [];
@@ -348,22 +294,23 @@ export async function POST(req: Request) {
           hasTotp: Boolean(r.entry.totpSecret),
           codesCount: r.entry.securityCodes.length,
         })),
+        ...(backupMeta ? { backup: backupMeta } : {}),
       },
       { headers: NO_CACHE }
     );
   }
 
-  // COMMIT MODE: Insert new items & handle conflicts per strategy
+  // COMMIT MODE: all-or-nothing. We first build every write, then apply them
+  // with a compensating rollback so a failure can never leave a half-imported
+  // vault (works on standalone MongoDB as well as replica sets).
   const activeHex = getActiveKeyHex();
   const keyFingerprint = getKeyFingerprint(activeHex);
   const storeHex = shouldStoreHexcodeInDb();
   const now = new Date();
 
-  let importedCount = 0;
-  let updatedCount = 0;
   let skippedCount = 0;
-
   const docsToInsert: Array<Record<string, unknown>> = [];
+  const pendingUpdates: Array<{ id: ObjectId; set: Record<string, unknown> }> = [];
 
   for (const row of evaluated) {
     if (row.status === "invalid" || row.status === "exact_duplicate") {
@@ -390,13 +337,34 @@ export async function POST(req: Request) {
         ...(storeHex ? { hexcode: activeHex } : {}),
       }));
 
+    const cleanedCustomFields = d.customFields
+      .filter((f) => f.label.trim() || f.value.trim())
+      .map((f) => ({
+        id: f.id || generateCodeId(),
+        label: f.label.trim() || "Field",
+        value: f.value,
+        hidden: Boolean(f.hidden),
+      }));
+    const encryptedCustomFields =
+      cleanedCustomFields.length > 0
+        ? encryptSecret(JSON.stringify(cleanedCustomFields))
+        : null;
+    const encryptedCardDetails =
+      d.entryType === "card" && d.cardDetails
+        ? encryptSecret(JSON.stringify(d.cardDetails))
+        : null;
+
     if (row.status === "conflict") {
       if (conflictStrategy === "skip") {
         skippedCount += 1;
         continue;
       }
 
-      if (conflictStrategy === "update" && row.matchedExistingId && ObjectId.isValid(row.matchedExistingId)) {
+      if (
+        conflictStrategy === "update" &&
+        row.matchedExistingId &&
+        ObjectId.isValid(row.matchedExistingId)
+      ) {
         const updates: Record<string, unknown> = {
           updatedAt: now,
           keyFingerprint,
@@ -419,18 +387,17 @@ export async function POST(req: Request) {
         if (encryptedCodes.length > 0) {
           updates.securityCodes = encryptedCodes;
         }
+        if (encryptedCustomFields) updates.encryptedCustomFields = encryptedCustomFields;
+        if (encryptedCardDetails) updates.encryptedCardDetails = encryptedCardDetails;
 
-        await vaultItems.updateOne(
-          { _id: new ObjectId(row.matchedExistingId), ownerUserId: ctx.userId },
-          { $set: updates }
-        );
-        updatedCount += 1;
+        pendingUpdates.push({ id: new ObjectId(row.matchedExistingId), set: updates });
         continue;
       }
       // If conflictStrategy === "duplicate", fall through and insert as new!
     }
 
     docsToInsert.push({
+      _id: new ObjectId(),
       ownerUserId: ctx.userId,
       entryType: d.entryType,
       domainKey: row.domainKey,
@@ -460,19 +427,86 @@ export async function POST(req: Request) {
             : null,
       encryptedTotpSecret: d.totpSecret ? encryptSecret(d.totpSecret) : null,
       securityCodes: encryptedCodes,
+      encryptedCustomFields,
+      encryptedCardDetails,
       encryptedNotes: d.notes ? encryptSecret(d.notes) : null,
       favorite: Boolean(d.favorite),
       keyFingerprint,
       ...(storeHex ? { hexcode: activeHex } : {}),
       deletedAt: null,
+      archivedAt: d.archived ? now : null,
       createdAt: now,
       updatedAt: now,
     });
-    importedCount += 1;
   }
 
-  if (docsToInsert.length > 0) {
-    await vaultItems.insertMany(docsToInsert);
+  const insertedIds: ObjectId[] = docsToInsert.map((doc) => doc._id as ObjectId);
+  const snapshots = pendingUpdates.length
+    ? await vaultItems
+        .find({
+          _id: { $in: pendingUpdates.map((u) => u.id) },
+          ownerUserId: ctx.userId,
+        })
+        .toArray()
+    : [];
+
+  try {
+    if (docsToInsert.length > 0) {
+      await vaultItems.insertMany(docsToInsert, { ordered: true });
+    }
+    for (const u of pendingUpdates) {
+      const res = await vaultItems.updateOne(
+        { _id: u.id, ownerUserId: ctx.userId },
+        { $set: u.set }
+      );
+      if (res.matchedCount !== 1) {
+        throw new Error("Update target vanished during import");
+      }
+    }
+  } catch (err) {
+    // Compensate: remove everything we inserted, restore everything we updated.
+    let rolledBack = true;
+    try {
+      if (insertedIds.length > 0) {
+        await vaultItems.deleteMany({ _id: { $in: insertedIds }, ownerUserId: ctx.userId });
+      }
+      for (const snap of snapshots) {
+        await vaultItems.replaceOne({ _id: snap._id, ownerUserId: ctx.userId }, snap);
+      }
+    } catch {
+      rolledBack = false;
+    }
+    console.error(
+      "Vault import commit failed:",
+      err instanceof Error ? err.name : "unknown",
+      rolledBack ? "(rolled back)" : "(ROLLBACK INCOMPLETE)"
+    );
+    await logVaultActivity(
+      ctx.userId,
+      "backup_failed",
+      rolledBack ? "Import failed and was rolled back" : "Import failed; rollback incomplete"
+    );
+    return NextResponse.json(
+      {
+        error: rolledBack
+          ? "The import could not be completed, so nothing was changed. Your vault is exactly as it was."
+          : "The import failed and automatic cleanup was incomplete. Run a preview import to check your vault for duplicates before retrying.",
+        code: "IMPORT_FAILED",
+        rolledBack,
+      },
+      { status: 500, headers: NO_CACHE }
+    );
+  }
+
+  const importedCount = docsToInsert.length;
+  const updatedCount = pendingUpdates.length;
+
+  if (backupMeta) {
+    await logVaultActivity(
+      ctx.userId,
+      "backup_import",
+      `Restored encrypted backup: ${importedCount} added, ${updatedCount} updated, ${skippedCount} skipped`
+    );
   }
 
   return NextResponse.json(
@@ -482,6 +516,7 @@ export async function POST(req: Request) {
       updatedCount,
       skippedCount,
       summary,
+      ...(backupMeta ? { backup: backupMeta } : {}),
     },
     { headers: NO_CACHE }
   );

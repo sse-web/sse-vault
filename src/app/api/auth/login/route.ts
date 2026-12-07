@@ -10,6 +10,12 @@ import {
   getOAuthClientId,
 } from "@/lib/auth";
 import { getLoginScopesForVault } from "@/lib/scope-enforcement";
+import { isValidPublicSessionId } from "@/lib/session-registry";
+import {
+  normalizePlatform,
+  sanitizeLabel,
+  sanitizeVersion,
+} from "@/lib/device-info";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +25,18 @@ export async function GET(req: Request) {
   const rawNext = searchParams.get("next") || "/vault";
   const mobile = searchParams.get("mobile") === "1";
   const pinReset = searchParams.get("pin_reset") === "1";
+  // Re-auth (PIN reset) can ask to replace the caller's previous session. The
+  // callback only honours it for a session owned by the user who just signed in.
+  const rawReplace = searchParams.get("replace_session");
+  const replaceSession = isValidPublicSessionId(rawReplace) ? rawReplace : null;
+  // Native app device labels (untrusted display text, sanitized + length-limited).
+  const device = mobile
+    ? {
+        name: sanitizeLabel(searchParams.get("device_name"), 60),
+        platform: normalizePlatform(searchParams.get("platform")),
+        appVersion: sanitizeVersion(searchParams.get("app_version")),
+      }
+    : null;
   const nextPath =
     rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/vault";
 
@@ -54,6 +72,8 @@ export async function GET(req: Request) {
     nextPath,
     mobile,
     pinReset,
+    device,
+    replaceSession,
     redirectUri,
     requestedScopes,
     createdAt: Date.now(),

@@ -58,6 +58,21 @@ export function VaultImportExportModal() {
   const [checking, setChecking] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorExtra, setErrorExtra] = useState<{
+    guidance?: string;
+    details?: string[];
+  } | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<{
+    entryCount: number;
+    logins: number;
+    notes: number;
+    cards: number;
+    lockedAtExportCount: number;
+    checksumVerified: boolean;
+    version: number;
+    note: string;
+  } | null>(null);
   const [encryptedRawFile, setEncryptedRawFile] = useState<string | null>(null);
   const [encryptedFileName, setEncryptedFileName] = useState<string>("");
   const [importPassphrase, setImportPassphrase] = useState("");
@@ -158,6 +173,61 @@ export function VaultImportExportModal() {
     }
   }
 
+  function showBackupError(j: {
+    error?: string;
+    guidance?: string;
+    details?: string[];
+  } | null, fallback: string) {
+    setError(j?.error || fallback);
+    setErrorExtra(
+      j?.guidance || j?.details?.length
+        ? { guidance: j?.guidance, details: j?.details }
+        : null
+    );
+  }
+
+  async function handleVerifyBackup() {
+    if (!encryptedRawFile) return;
+    setError(null);
+    setErrorExtra(null);
+    setVerifyResult(null);
+    setVerifying(true);
+    try {
+      const res = await fetch("/api/vault/backup/verify", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          encryptedBackup: encryptedRawFile,
+          passphrase: importPassphrase,
+        }),
+      });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j?.ok) {
+        showBackupError(j, "Could not verify this backup.");
+        return;
+      }
+      if (j.stage !== "full") {
+        setError("Enter the passphrase to fully verify this backup.");
+        return;
+      }
+      setVerifyResult({
+        entryCount: j.contents.entryCount,
+        logins: j.contents.logins,
+        notes: j.contents.notes,
+        cards: j.contents.cards,
+        lockedAtExportCount: j.contents.lockedAtExportCount,
+        checksumVerified: Boolean(j.integrity?.checksumVerified),
+        version: j.header?.version ?? 1,
+        note: j.integrity?.note ?? "",
+      });
+    } catch {
+      setError("Network error while verifying the backup.");
+    } finally {
+      setVerifying(false);
+    }
+  }
+
   async function handleUnlockEncryptedImport(
     mode: "preview" | "commit",
     strat = conflictStrategy
@@ -167,6 +237,7 @@ export function VaultImportExportModal() {
       return;
     }
     setError(null);
+    setErrorExtra(null);
     if (mode === "preview") setChecking(true);
     else setCommitting(true);
     try {
@@ -181,9 +252,9 @@ export function VaultImportExportModal() {
           passphrase: importPassphrase,
         }),
       });
-      const j = await res.json();
-      if (!res.ok) {
-        setError(j.error || "Could not unlock encrypted backup.");
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j) {
+        showBackupError(j, "Could not unlock encrypted backup.");
         return;
       }
       if (mode === "preview") {
@@ -206,11 +277,12 @@ export function VaultImportExportModal() {
   }
 
   async function handleEncryptedExport() {
-    if (exportPassphrase.trim().length < 6) {
-      setError("Backup passphrase must be at least 6 characters.");
+    if (exportPassphrase.trim().length < 8) {
+      setError("Backup passphrase must be at least 8 characters.");
       return;
     }
     setError(null);
+    setErrorExtra(null);
     setExportingEncrypted(true);
     try {
       const res = await fetch("/api/vault/export", {
@@ -221,7 +293,7 @@ export function VaultImportExportModal() {
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
-        setError(j.error || "Could not create encrypted backup.");
+        showBackupError(j, "Could not create encrypted backup.");
         return;
       }
       const blob = await res.blob();
@@ -232,7 +304,7 @@ export function VaultImportExportModal() {
       a.click();
       URL.revokeObjectURL(url);
       setExportPassphrase("");
-      showToast("Encrypted .ssevault backup downloaded!");
+      showToast("Encrypted backup downloaded. Keep the passphrase safe: it cannot be recovered.");
     } catch {
       setError("Network error while exporting encrypted backup.");
     } finally {
@@ -342,7 +414,22 @@ export function VaultImportExportModal() {
           {error && (
             <div className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
+              <div className="min-w-0 space-y-1.5" role="alert">
+                <div className="font-bold">{error}</div>
+                {errorExtra?.details && errorExtra.details.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                    {errorExtra.details.map((d) => (
+                      <li key={d}>{d}</li>
+                    ))}
+                  </ul>
+                )}
+                {errorExtra?.guidance && (
+                  <p className="text-[11px] leading-relaxed text-rose-300">
+                    <span className="font-bold">What you can do: </span>
+                    {errorExtra.guidance}
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -393,7 +480,32 @@ export function VaultImportExportModal() {
                       {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
                       Decrypt &amp; Preview
                     </button>
+                    <button
+                      type="button"
+                      disabled={verifying || !importPassphrase.trim()}
+                      onClick={handleVerifyBackup}
+                      className="vault-inset inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold hover:border-amber-500 disabled:opacity-50"
+                    >
+                      {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />}
+                      Verify only
+                    </button>
                   </div>
+                  {verifyResult && (
+                    <div className="space-y-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-[11px] text-emerald-500" role="status">
+                      <div className="font-extrabold">
+                        Backup verified (format v{verifyResult.version}). Nothing was imported.
+                      </div>
+                      <div>
+                        {verifyResult.entryCount} entries: {verifyResult.logins} logins, {verifyResult.notes} notes, {verifyResult.cards} cards.
+                      </div>
+                      <div>{verifyResult.note}</div>
+                      {verifyResult.lockedAtExportCount > 0 && (
+                        <div className="text-amber-500">
+                          {verifyResult.lockedAtExportCount} entr{verifyResult.lockedAtExportCount === 1 ? "y was" : "ies were"} already unreadable when this backup was made, so their secrets are empty in the file.
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : !summary ? (
                 <>
@@ -611,7 +723,7 @@ export function VaultImportExportModal() {
                     Encrypted Backup (.ssevault) · Recommended
                   </div>
                   <p className="vault-text-secondary text-xs leading-relaxed">
-                    AES-256-GCM encrypted with your custom passphrase (PBKDF2 120,000 rounds). Safe to store anywhere — restorable on both Web and the SSE Vault Android app.
+                    AES-256-GCM encrypted with your passphrase (PBKDF2-SHA256, 600,000 rounds) and an integrity checksum. Restorable on Web and the SSE Vault app; older .ssevault files still import. Your passphrase cannot be recovered or reset, so store it somewhere safe and test your backup with &quot;Verify only&quot; on the Import tab.
                   </p>
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -619,12 +731,12 @@ export function VaultImportExportModal() {
                     type="password"
                     value={exportPassphrase}
                     onChange={(e) => setExportPassphrase(e.target.value)}
-                    placeholder="Choose backup passphrase (min 6 chars)..."
+                    placeholder="Choose backup passphrase (min 8 chars)..."
                     className="vault-input min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-xs"
                   />
                   <button
                     type="button"
-                    disabled={exportingEncrypted || exportPassphrase.trim().length < 6}
+                    disabled={exportingEncrypted || exportPassphrase.trim().length < 8}
                     onClick={handleEncryptedExport}
                     className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
                   >
