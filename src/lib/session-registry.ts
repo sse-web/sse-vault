@@ -311,7 +311,7 @@ async function enforceSessionLimit(
     const active = (await sessions
       .find({ userId, status: "active", expiresAt: { $gt: new Date(now) } })
       .sort({ lastActiveAt: 1 })
-      .toArray()) as SessionDoc[];
+      .toArray()) as unknown as SessionDoc[];
     const excess = active.length - limit;
     if (excess <= 0) return;
     const victims = active
@@ -484,7 +484,7 @@ export async function listSessions(
     .find({ userId })
     .sort({ lastActiveAt: -1 })
     .limit(100)
-    .toArray()) as SessionDoc[];
+    .toArray()) as unknown as SessionDoc[];
   return docs.map((d) => toDto(d, currentPublicId, now));
 }
 
