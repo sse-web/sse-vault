@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-quality:
+    name: Web Typecheck & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+      - name: Lint (if configured)
+        run: |
+          if node -e "const p=require('./package.json'); process.exit(p.scripts?.lint ? 0 : 1)"; then
+            npm run lint
+          else
+            echo "No lint script in package.json — skipping"
+          fi
+
+  web-tests:
+    name: Web Unit & Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Run test suite
+        run: npm test
+
+  web-build:
+    name: Web Production Build
+    runs-on: ubuntu-latest
+    needs: [web-quality]
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Adjust or add any dummy build-time env vars required during `next build`
+      MONGODB_URI: "mongodb://127.0.0.1:27017/sse_vault_ci"
+      VAULT_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Next.js production build
+        run: npm run build
+
+  mobile-check:
+    name: Mobile Typecheck & Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Mobile TypeScript typecheck
+        working-directory: mobile
+        run: npx tsc --noEmit
+      - name: Validate Expo plugins & update scripts
+        working-directory: mobile
+        run: |
+          node --check plugins/withSseAutofill.js
+          node --check plugins/withSseUpdater.js
+          node --check scripts/classify-update.mjs
+          node --check scripts/configure-ota.mjs
+
+  security:
+    name: Secret & Dependency Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret scan (TruffleHog)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --only-verified
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Dependency audit (high/critical)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+  ci-pass:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [web-quality, web-tests, web-build, mobile-check, security]
+    steps:
+      - name: Verify all required jobs succeeded
+        run: |
+          for result in \
+            "${{ needs.web-quality.result }}" \
+            "${{ needs.web-tests.result }}" \
+            "${{ needs.web-build.result }}" \
+            "${{ needs.mobile-check.result }}" \
+            "${{ needs.security.result }}"; do
+            if [ "$result" != "success" ]; then
+              echo "One or more CI jobs failed."
+              exit 1
+            fi
+          done
