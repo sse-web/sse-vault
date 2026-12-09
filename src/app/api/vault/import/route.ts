@@ -28,6 +28,9 @@ import {
   type ImportEntry,
 } from "@/lib/import-schema";
 import { logVaultActivity } from "@/lib/activity";
+import { prepareWallet } from "@/lib/vault-fields";
+import { createFolder } from "@/lib/folders";
+import { folderNameKey } from "@/lib/organize";
 import { RATE_RULES, rateLimitResponse } from "@/lib/rate-limit";
 import type { StoredSecurityCode, VaultItemDTO } from "@/lib/vault-types";
 
@@ -161,7 +164,7 @@ export async function POST(req: Request) {
   const existingDocs = await vaultItems
     .find({ ownerUserId: ctx.userId, $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }] })
     .toArray();
-  const existingItems = existingDocs.map(serializeVaultDoc);
+  const existingItems = existingDocs.map((d) => serializeVaultDoc(d));
 
   // Also track within-file deduplication so importing a CSV with duplicate rows doesn't double-insert
   const seenInBatch = new Set<string>();
@@ -312,6 +315,27 @@ export async function POST(req: Request) {
   const storeHex = shouldStoreHexcodeInDb();
   const now = new Date();
 
+  // Folders referenced by name: reuse existing, create missing ones. Created
+  // folders are tracked so a failed import can remove them again.
+  const folderIdByKey = new Map<string, string>();
+  const createdFolderIds: string[] = [];
+  {
+    const { vaultFolders } = await getVaultCollections();
+    const existingFolders = await vaultFolders.find({ ownerUserId: ctx.userId }).toArray();
+    for (const f of existingFolders) folderIdByKey.set(String(f.nameKey), String(f._id));
+    for (const row of evaluated) {
+      if (row.status === "invalid" || row.status === "exact_duplicate") continue;
+      const name = row.entry.folderName;
+      if (!name || folderIdByKey.has(folderNameKey(name))) continue;
+      const created = await createFolder(ctx.userId, name);
+      if (created.ok) {
+        folderIdByKey.set(folderNameKey(name), created.folder.id);
+        createdFolderIds.push(created.folder.id);
+      }
+      // Over the folder limit or invalid name: the entry is still restored, just without a folder.
+    }
+  }
+
   let skippedCount = 0;
   const docsToInsert: Array<Record<string, unknown>> = [];
   const pendingUpdates: Array<{ id: ObjectId; set: Record<string, unknown> }> = [];
@@ -353,6 +377,11 @@ export async function POST(req: Request) {
       cleanedCustomFields.length > 0
         ? encryptSecret(JSON.stringify(cleanedCustomFields))
         : null;
+    const walletPrepared =
+      d.entryType === "card" && d.walletDetails && Object.keys(d.walletDetails).length > 0
+        ? prepareWallet(d.walletKind, d.walletDetails, { lenient: true })
+        : null;
+    const folderId = d.folderName ? folderIdByKey.get(folderNameKey(d.folderName)) ?? null : null;
     const encryptedCardDetails =
       d.entryType === "card" && d.cardDetails
         ? encryptSecret(JSON.stringify(d.cardDetails))
@@ -392,7 +421,16 @@ export async function POST(req: Request) {
           updates.securityCodes = encryptedCodes;
         }
         if (encryptedCustomFields) updates.encryptedCustomFields = encryptedCustomFields;
-        if (encryptedCardDetails) updates.encryptedCardDetails = encryptedCardDetails;
+        if (walletPrepared?.ok) {
+          updates.walletKind = walletPrepared.wallet.walletKind;
+          updates.encryptedCardDetails = walletPrepared.wallet.encryptedCardDetails;
+          updates.encryptedWalletDetails = walletPrepared.wallet.encryptedWalletDetails;
+        } else if (encryptedCardDetails) {
+          updates.encryptedCardDetails = encryptedCardDetails;
+        }
+        if (d.tags.length > 0) updates.tags = d.tags;
+        if (folderId) updates.folderId = folderId;
+        if (d.entryType === "note" && d.noteFormat === "markdown") updates.noteFormat = "markdown";
 
         pendingUpdates.push({ id: new ObjectId(row.matchedExistingId), set: updates });
         continue;
@@ -432,7 +470,12 @@ export async function POST(req: Request) {
       encryptedTotpSecret: d.totpSecret ? encryptSecret(d.totpSecret) : null,
       securityCodes: encryptedCodes,
       encryptedCustomFields,
-      encryptedCardDetails,
+      encryptedCardDetails: walletPrepared?.ok ? walletPrepared.wallet.encryptedCardDetails : encryptedCardDetails,
+      walletKind: d.entryType === "card" ? (walletPrepared?.ok ? walletPrepared.wallet.walletKind : "card") : null,
+      encryptedWalletDetails: walletPrepared?.ok ? walletPrepared.wallet.encryptedWalletDetails : null,
+      tags: d.tags,
+      folderId,
+      noteFormat: d.entryType === "note" ? d.noteFormat : "plain",
       encryptedNotes: d.notes ? encryptSecret(d.notes) : null,
       favorite: Boolean(d.favorite),
       keyFingerprint,
@@ -476,6 +519,13 @@ export async function POST(req: Request) {
       }
       for (const snap of snapshots) {
         await vaultItems.replaceOne({ _id: snap._id, ownerUserId: ctx.userId }, snap);
+      }
+      if (createdFolderIds.length > 0) {
+        const { vaultFolders } = await getVaultCollections();
+        await vaultFolders.deleteMany({
+          _id: { $in: createdFolderIds.map((fid) => new ObjectId(fid)) },
+          ownerUserId: ctx.userId,
+        });
       }
     } catch {
       rolledBack = false;

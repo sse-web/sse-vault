@@ -3,7 +3,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
-import { serializeVaultDoc } from "@/lib/vault-serializer";
+import { serializeVaultDoc, wantsMaskedWallet } from "@/lib/vault-serializer";
 import { logVaultActivity } from "@/lib/activity";
 
 export const runtime = "nodejs";
@@ -35,7 +35,7 @@ export async function GET(req: Request) {
     .toArray();
 
   const items = docs.map((doc) => {
-    const dto = serializeVaultDoc(doc);
+    const dto = serializeVaultDoc(doc, { maskWallet: wantsMaskedWallet(req) });
     const deletedMs = doc.deletedAt
       ? new Date(doc.deletedAt as string | Date).getTime()
       : Date.now();
@@ -101,7 +101,7 @@ export async function POST(req: Request) {
     }
     const restored = await vaultItems.findOne({ _id: oid });
     return NextResponse.json(
-      { ok: true, item: restored ? serializeVaultDoc(restored) : null },
+      { ok: true, item: restored ? serializeVaultDoc(restored, { maskWallet: wantsMaskedWallet(req) }) : null },
       { headers: NO_CACHE }
     );
   }

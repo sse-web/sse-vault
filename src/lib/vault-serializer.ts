@@ -2,6 +2,12 @@ import type { Document } from "mongodb";
 import { decryptWithFallback, type DecryptionSource } from "./crypto";
 import { extractDomainKey, getAppNameForDomain } from "./domain";
 import { resolveOAuthProviderDomain } from "./oauth-links";
+import {
+  buildWalletSummary,
+  cardDetailsToMap,
+  isWalletKind,
+  type WalletDetails,
+} from "./wallet";
 import type {
   StoredPasswordHistoryItem,
   StoredSecurityCode,
@@ -40,7 +46,17 @@ function mergeStatus(
   return "ok";
 }
 
-export function serializeVaultDoc(doc: Document): VaultItemDTO {
+export interface SerializeOptions {
+  /**
+   * Withhold sensitive wallet fields (card number, expiry, CVV, account and
+   * document numbers...). Clients that support the reveal flow opt in with the
+   * `x-vault-wallet-masked: 1` header; everything else (exports, sharing
+   * guards, legacy clients) keeps the full payload for backward compatibility.
+   */
+  maskWallet?: boolean;
+}
+
+export function serializeVaultDoc(doc: Document, opts: SerializeOptions = {}): VaultItemDTO {
   const docHexcode =
     typeof doc.hexcode === "string" && doc.hexcode.trim()
       ? doc.hexcode.trim()
@@ -112,6 +128,34 @@ export function serializeVaultDoc(doc: Document): VaultItemDTO {
       }
     }
   }
+
+  // ---- wallet (entryType "card" + walletKind) ------------------------------
+  let walletKind: VaultItemDTO["walletKind"] = null;
+  let walletDetails: WalletDetails | null = null;
+  if (doc.entryType === "card") {
+    walletKind = isWalletKind(doc.walletKind) ? doc.walletKind : "card";
+    if (walletKind === "card") {
+      walletDetails = cardDetails ? cardDetailsToMap(cardDetails) : {};
+    } else if (doc.encryptedWalletDetails) {
+      const wRes = decryptWithFallback(String(doc.encryptedWalletDetails), docHexcode);
+      decryptionStatus = mergeStatus(decryptionStatus, wRes.source);
+      try {
+        const parsed = wRes.value ? (JSON.parse(wRes.value) as Record<string, unknown>) : {};
+        walletDetails = Object.fromEntries(
+          Object.entries(parsed).filter(([, v]) => typeof v === "string")
+        ) as WalletDetails;
+      } catch {
+        walletDetails = {};
+      }
+    } else {
+      walletDetails = {};
+    }
+  }
+  const walletSummary =
+    walletKind && walletDetails && decryptionStatus !== "locked"
+      ? buildWalletSummary(walletKind, walletDetails)
+      : null;
+  const maskWallet = Boolean(opts.maskWallet) && walletKind !== null;
 
   const rawHistory: StoredPasswordHistoryItem[] = Array.isArray(doc.passwordHistory)
     ? (doc.passwordHistory as StoredPasswordHistoryItem[])
@@ -252,7 +296,16 @@ export function serializeVaultDoc(doc: Document): VaultItemDTO {
     totpSecret: totpRes.value,
     securityCodes,
     customFields,
-    cardDetails,
+    cardDetails: maskWallet ? null : cardDetails,
+    walletKind,
+    walletDetails: maskWallet ? null : walletDetails,
+    walletSummary,
+    walletMasked: maskWallet,
+    tags: Array.isArray(doc.tags)
+      ? (doc.tags as unknown[]).filter((t): t is string => typeof t === "string").slice(0, 10)
+      : [],
+    folderId: typeof doc.folderId === "string" && doc.folderId ? doc.folderId : null,
+    noteFormat: doc.noteFormat === "markdown" ? "markdown" : "plain",
     passwordHistory,
     notes: notesRes.value,
     favorite: Boolean(doc.favorite),
@@ -273,4 +326,10 @@ export function serializeVaultDoc(doc: Document): VaultItemDTO {
       ? new Date(doc.updatedAt as string | Date).toISOString()
       : new Date().toISOString(),
   };
+}
+
+/** True when the request opted in to masked wallet data. */
+export function wantsMaskedWallet(req: Request): boolean {
+  if ((process.env.WALLET_LEGACY_CARD_PAYLOAD || "").toLowerCase() === "false") return true;
+  return req.headers.get("x-vault-wallet-masked") === "1";
 }

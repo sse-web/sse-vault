@@ -34,6 +34,10 @@ import {
   X,
 } from "lucide-react";
 import { useVault } from "@/components/VaultContext";
+import { WalletFields } from "@/components/WalletFields";
+import { TagInput } from "@/components/TagInput";
+import { MarkdownView } from "@/components/MarkdownView";
+import type { WalletDetails, WalletKind } from "@/lib/wallet";
 import { SiteIcon } from "@/components/SiteIcon";
 import { TotpLiveWidget } from "@/components/TotpLiveWidget";
 import {
@@ -53,7 +57,6 @@ import {
 import {
   VAULT_CATEGORIES,
   type VaultAuthType,
-  type VaultCardDetailsDTO,
   type VaultCategory,
   type VaultCustomFieldDTO,
   type VaultEntryType,
@@ -69,8 +72,18 @@ function generateStrongPassword(len = 20): string {
 }
 
 export function VaultItemModal() {
-  const { modal, closeModal, items, appGroups, upsertItem, showToast } =
-    useVault();
+  const {
+    modal,
+    closeModal,
+    items,
+    appGroups,
+    upsertItem,
+    showToast,
+    folders,
+    tags: knownTags,
+    requestReauth,
+    refreshFolders,
+  } = useVault();
   const initialItem = modal.editingItem;
   const lockedDomain = modal.lockedDomain;
   const presetParent = modal.presetOAuthParent;
@@ -102,15 +115,6 @@ export function VaultItemModal() {
 
   const [entryType, setEntryType] = useState<VaultEntryType>(
     initialItem?.entryType || "login"
-  );
-  const [cardDetails, setCardDetails] = useState<VaultCardDetailsDTO>(
-    initialItem?.cardDetails || {
-      cardholderName: "",
-      cardNumber: "",
-      expiry: "",
-      cvv: "",
-      billingZip: "",
-    }
   );
   const [customFields, setCustomFields] = useState<VaultCustomFieldDTO[]>(
     initialItem?.customFields || []
@@ -189,6 +193,44 @@ export function VaultItemModal() {
   const [hasPasskey, setHasPasskey] = useState(Boolean(initialItem?.hasPasskey));
   const [notes, setNotes] = useState(initialItem?.notes || "");
   const [favorite, setFavorite] = useState(Boolean(initialItem?.favorite));
+
+  // ---- Phase 3: wallet kinds, tags, folder, note format ----------------------
+  const [walletKind, setWalletKind] = useState<WalletKind>(initialItem?.walletKind ?? "card");
+  const [walletDetails, setWalletDetails] = useState<WalletDetails>(initialItem?.walletDetails ?? {});
+  // Existing records arrive masked; their details are loaded (after PIN) only if the user wants to edit them.
+  const [walletLoaded, setWalletLoaded] = useState(!initialItem || !initialItem.walletMasked);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [tags, setTags] = useState<string[]>(initialItem?.tags ?? []);
+  const [folderId, setFolderId] = useState<string>(initialItem?.folderId ?? "");
+  const [noteFormat, setNoteFormat] = useState<"plain" | "markdown">(initialItem?.noteFormat ?? "plain");
+  const [notePreview, setNotePreview] = useState(false);
+
+  async function unlockWallet() {
+    if (!initialItem) return;
+    setWalletBusy(true);
+    setError(null);
+    try {
+      const token = await requestReauth("Confirm your PIN to view and edit this record's sensitive details.");
+      if (!token) return;
+      const res = await fetch(`/api/vault/${initialItem.id}/reveal`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "x-vault-reauth": token },
+      });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j?.walletDetails) {
+        setError(j?.error || "Could not unlock this record.");
+        return;
+      }
+      setWalletKind(j.walletKind);
+      setWalletDetails(j.walletDetails);
+      setWalletLoaded(true);
+    } catch {
+      setError("Network error while unlocking this record.");
+    } finally {
+      setWalletBusy(false);
+    }
+  }
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -507,7 +549,14 @@ export function VaultItemModal() {
         url: resolvedUrl,
         expectedDomain: entryType === "login" ? lockedDomain || undefined : undefined,
         customFields: customFields.filter((f) => f.label.trim() || f.value.trim()),
-        cardDetails: entryType === "card" ? cardDetails : null,
+        ...(entryType === "card"
+          ? walletLoaded
+            ? { walletKind, walletDetails: Object.fromEntries(Object.entries(walletDetails).filter(([, v]) => typeof v === "string" && v.trim())) }
+            : {}
+          : { cardDetails: null }),
+        tags,
+        folderId: folderId || null,
+        ...(entryType === "note" ? { noteFormat } : {}),
         authType,
         oauthProvider: authType === "oauth" ? resolvedOAuthProvider : "",
         oauthProviderDomain: authType === "oauth" ? resolvedOAuthDomain : "",
@@ -530,10 +579,23 @@ export function VaultItemModal() {
             }),
       };
 
+      // Changing sensitive wallet data on an existing record needs a fresh PIN confirmation.
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-vault-wallet-masked": "1",
+      };
+      if (isEdit && entryType === "card" && walletLoaded) {
+        const token = await requestReauth("Confirm your PIN to save changes to this wallet record.");
+        if (!token) {
+          setSaving(false);
+          return;
+        }
+        headers["x-vault-reauth"] = token;
+      }
       const res = await fetch(endpoint, {
         method,
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
       const j = await res.json();
@@ -546,6 +608,7 @@ export function VaultItemModal() {
       if (j.item) {
         const savedItem = j.item as VaultItemDTO;
         upsertItem(savedItem);
+        void refreshFolders();
         if (isEdit) {
           showToast(`Updated ${savedItem.appName} entry.`);
         } else if (j.addedToExistingGroup) {
@@ -727,84 +790,31 @@ export function VaultItemModal() {
             ) : null}
           </div>
 
-          {/* Card Details (when Entry Type = Payment Card) */}
+          {/* Wallet record (cards, bank accounts, identity documents, other) */}
           {entryType === "card" && (
-            <div className="vault-inset space-y-3 rounded-2xl p-4">
-              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-500">
-                <CreditCard className="h-4 w-4" />
-                Encrypted Payment Card Details
+            walletLoaded ? (
+              <WalletFields
+                kind={walletKind}
+                onKindChange={setWalletKind}
+                details={walletDetails}
+                onChange={setWalletDetails}
+                lockKind={isEdit}
+              />
+            ) : (
+              <div className="vault-inset space-y-2 rounded-2xl p-4 text-center">
+                <p className="vault-text-muted text-xs">
+                  Sensitive details are hidden. Unlock them with your PIN to view or change them. You can still edit the name, tags and folder without unlocking.
+                </p>
+                <button
+                  type="button"
+                  disabled={walletBusy}
+                  onClick={() => void unlockWallet()}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-extrabold text-zinc-950 disabled:opacity-50"
+                >
+                  Unlock details with PIN
+                </button>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                    Cardholder Name
-                  </label>
-                  <input
-                    value={cardDetails.cardholderName}
-                    onChange={(e) =>
-                      setCardDetails((p) => ({ ...p, cardholderName: e.target.value }))
-                    }
-                    placeholder="Name on card"
-                    className="vault-input w-full rounded-xl px-3.5 py-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                    Card Number
-                  </label>
-                  <input
-                    value={cardDetails.cardNumber}
-                    onChange={(e) =>
-                      setCardDetails((p) => ({ ...p, cardNumber: e.target.value }))
-                    }
-                    placeholder="4532 •••• •••• ••••"
-                    className="vault-input w-full rounded-xl px-3.5 py-2.5 font-mono text-xs"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                    Expiry
-                  </label>
-                  <input
-                    value={cardDetails.expiry}
-                    onChange={(e) =>
-                      setCardDetails((p) => ({ ...p, expiry: e.target.value }))
-                    }
-                    placeholder="MM/YY"
-                    className="vault-input w-full rounded-xl px-3 py-2.5 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                    CVV
-                  </label>
-                  <input
-                    type="password"
-                    value={cardDetails.cvv}
-                    onChange={(e) =>
-                      setCardDetails((p) => ({ ...p, cvv: e.target.value }))
-                    }
-                    placeholder="•••"
-                    className="vault-input w-full rounded-xl px-3 py-2.5 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                    ZIP / PIN
-                  </label>
-                  <input
-                    value={cardDetails.billingZip}
-                    onChange={(e) =>
-                      setCardDetails((p) => ({ ...p, billingZip: e.target.value }))
-                    }
-                    placeholder="400001"
-                    className="vault-input w-full rounded-xl px-3 py-2.5 font-mono text-xs"
-                  />
-                </div>
-              </div>
-            </div>
+            )
           )}
 
           {/* 2. Login Method Switcher: Password Login vs Connected OAuth */}
@@ -1655,18 +1665,77 @@ export function VaultItemModal() {
               </div>
             </div>
 
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="item-folder" className="vault-text-secondary mb-1 block text-xs font-semibold">
+                  Folder
+                </label>
+                <select
+                  id="item-folder"
+                  value={folderId}
+                  onChange={(e) => setFolderId(e.target.value)}
+                  className="vault-input w-full rounded-xl px-3 py-2.5 text-xs"
+                >
+                  <option value="">No folder</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="vault-text-secondary mb-1 block text-xs font-semibold">Tags</label>
+                <TagInput value={tags} onChange={setTags} suggestions={knownTags.map((t) => t.tag)} />
+              </div>
+            </div>
+
             <div>
-              <label className="vault-text-secondary mb-1 block text-xs font-semibold">
-                Encrypted Notes (optional)
-              </label>
-              <textarea
-                rows={entryType === "note" ? 6 : 2}
-                maxLength={5000}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Recovery hints, security questions, billing notes..."
-                className="vault-input w-full rounded-xl px-3.5 py-2 text-xs"
-              />
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label htmlFor="item-notes" className="vault-text-secondary block text-xs font-semibold">
+                  {entryType === "note" ? "Secure note" : "Encrypted Notes (optional)"}
+                </label>
+                {entryType === "note" && (
+                  <div className="flex items-center gap-1 text-[11px] font-bold" role="group" aria-label="Note format">
+                    {(["plain", "markdown"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        aria-pressed={noteFormat === f}
+                        onClick={() => { setNoteFormat(f); if (f === "plain") setNotePreview(false); }}
+                        className={`min-h-8 rounded-lg px-2.5 ${noteFormat === f ? "bg-amber-500 text-zinc-950" : "vault-inset"}`}
+                      >
+                        {f === "plain" ? "Plain" : "Rich text"}
+                      </button>
+                    ))}
+                    {noteFormat === "markdown" && (
+                      <button type="button" aria-pressed={notePreview} onClick={() => setNotePreview((v) => !v)} className="vault-inset min-h-8 rounded-lg px-2.5">
+                        {notePreview ? "Edit" : "Preview"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {entryType === "note" && noteFormat === "markdown" && notePreview ? (
+                <div className="vault-input min-h-[8rem] w-full rounded-xl px-3.5 py-2">
+                  {notes.trim() ? <MarkdownView source={notes} /> : <p className="vault-text-muted text-xs">Nothing to preview yet.</p>}
+                </div>
+              ) : (
+                <textarea
+                  id="item-notes"
+                  rows={entryType === "note" ? 8 : 2}
+                  maxLength={5000}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={
+                    entryType === "note" && noteFormat === "markdown"
+                      ? "# Heading\n**bold**, _italic_, `code`\n- bullet\n- [ ] checklist item\n[link](https://example.com)"
+                      : "Recovery hints, security questions, billing notes..."
+                  }
+                  className="vault-input w-full rounded-xl px-3.5 py-2 text-xs"
+                />
+              )}
+              {entryType === "note" && (
+                <p className="vault-text-muted mt-1 text-[10px]">{notes.length}/5000 characters. The note body is encrypted; its title, tags and folder are not.</p>
+              )}
             </div>
 
             <label className="vault-text-secondary flex cursor-pointer items-center gap-2 text-xs font-medium">

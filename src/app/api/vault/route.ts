@@ -16,7 +16,9 @@ import {
   isUrlAllowedForDomain,
   normalizeWebsiteUrl,
 } from "@/lib/domain";
-import { serializeVaultDoc } from "@/lib/vault-serializer";
+import { serializeVaultDoc, wantsMaskedWallet } from "@/lib/vault-serializer";
+import { prepareOrganization, prepareWallet } from "@/lib/vault-fields";
+import { logVaultActivity } from "@/lib/activity";
 import { resolveOAuthProviderDomain } from "@/lib/oauth-links";
 import type { StoredSecurityCode } from "@/lib/vault-types";
 
@@ -67,6 +69,11 @@ const createItemSchema = z.object({
   customFields: z.array(customFieldSchema).max(30).optional().default([]),
   cardDetails: cardDetailsSchema.nullable().optional().default(null),
   notes: z.string().trim().max(5000).optional().default(""),
+  noteFormat: z.enum(["plain", "markdown"]).optional().default("plain"),
+  walletKind: z.enum(["card", "bank", "identity", "other"]).optional(),
+  walletDetails: z.record(z.string(), z.unknown()).optional(),
+  tags: z.array(z.string().max(60)).max(20).optional(),
+  folderId: z.string().max(40).nullable().optional(),
   favorite: z.boolean().optional().default(false),
 });
 
@@ -137,7 +144,8 @@ export async function GET(req: Request) {
     /* non-fatal */
   }
 
-  let items = docs.map(serializeVaultDoc);
+  const maskWallet = wantsMaskedWallet(req);
+  let items = docs.map((d) => serializeVaultDoc(d, { maskWallet }));
   if (domainFilter) {
     const normalizedFilter = extractDomainKey(domainFilter) || domainFilter;
     items = items.filter((item) => item.domainKey === normalizedFilter);
@@ -246,6 +254,26 @@ export async function POST(req: Request) {
     }));
 
   const isOAuth = entryType === "login" && d.authType === "oauth";
+
+  // Phase 3 fields: all validated server-side.
+  const org = await prepareOrganization(ctx.userId, { tags: d.tags, folderId: d.folderId });
+  if (!org.ok) {
+    return NextResponse.json({ error: org.error, code: org.code }, { status: 400, headers: NO_CACHE });
+  }
+  if (entryType !== "card" && (d.walletKind || d.walletDetails)) {
+    return NextResponse.json(
+      { error: "Wallet details can only be set on wallet records.", code: "INVALID_WALLET" },
+      { status: 400, headers: NO_CACHE }
+    );
+  }
+  let wallet: ReturnType<typeof prepareWallet> | null = null;
+  if (entryType === "card" && d.walletDetails) {
+    wallet = prepareWallet(d.walletKind, d.walletDetails);
+    if (!wallet.ok) {
+      return NextResponse.json({ error: wallet.error, code: wallet.code }, { status: 400, headers: NO_CACHE });
+    }
+  }
+
   const now = new Date();
   const doc: Record<string, unknown> = {
     ownerUserId: ctx.userId,
@@ -290,9 +318,16 @@ export async function POST(req: Request) {
         ? encryptSecret(JSON.stringify(cleanedCustomFields))
         : null,
     encryptedCardDetails:
-      entryType === "card" && d.cardDetails
-        ? encryptSecret(JSON.stringify(d.cardDetails))
-        : null,
+      wallet && wallet.ok
+        ? wallet.wallet.encryptedCardDetails
+        : entryType === "card" && d.cardDetails
+          ? encryptSecret(JSON.stringify(d.cardDetails))
+          : null,
+    walletKind: entryType === "card" ? (wallet && wallet.ok ? wallet.wallet.walletKind : "card") : null,
+    encryptedWalletDetails: wallet && wallet.ok ? wallet.wallet.encryptedWalletDetails : null,
+    tags: org.tags ?? [],
+    folderId: org.folderId ?? null,
+    noteFormat: entryType === "note" ? d.noteFormat : "plain",
     passwordHistory: [],
     encryptedNotes: d.notes.trim() ? encryptSecret(d.notes.trim()) : null,
     favorite: d.favorite,
@@ -312,12 +347,15 @@ export async function POST(req: Request) {
 
   const inserted = await vaultItems.insertOne(doc);
   const created = await vaultItems.findOne({ _id: inserted.insertedId });
+  if (entryType === "card") {
+    await logVaultActivity(ctx.userId, "wallet_change", "Added a wallet record");
+  }
 
   return NextResponse.json(
     {
       ok: true,
       addedToExistingGroup: existingGroupCount > 0,
-      item: created ? serializeVaultDoc(created) : null,
+      item: created ? serializeVaultDoc(created, { maskWallet: wantsMaskedWallet(req) }) : null,
     },
     { status: 201, headers: NO_CACHE }
   );

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { BackupError } from "./backup-crypto";
+import { normalizeFolderName, normalizeTags } from "./organize";
+import { isWalletKind, validateWalletDetails } from "./wallet";
 
 /**
  * Shared validation for vault imports (CSV/JSON import and .ssevault restore).
@@ -57,6 +59,11 @@ export const importEntrySchema = z.object({
   customFields: z.array(importCustomFieldSchema).max(30).optional().default([]),
   cardDetails: importCardDetailsSchema.nullable().optional().default(null),
   notes: z.string().trim().max(5000).optional().default(""),
+  noteFormat: z.enum(["plain", "markdown"]).optional().default("plain"),
+  walletKind: z.enum(["card", "bank", "identity", "other"]).optional(),
+  walletDetails: z.record(z.string(), z.string()).optional(),
+  tags: z.array(z.string().max(60)).max(20).optional().default([]),
+  folderName: z.string().max(80).optional().default(""),
   favorite: z.boolean().optional().default(false),
   archived: z.boolean().optional().default(false),
 });
@@ -129,6 +136,13 @@ export function mapBackupEntry(x: Rec): Rec {
         }
       : null,
     notes: str(x.notes),
+    noteFormat: x.noteFormat === "markdown" ? "markdown" : "plain",
+    walletKind: isWalletKind(x.walletKind) ? x.walletKind : undefined,
+    walletDetails: isRec(x.walletDetails)
+      ? Object.fromEntries(Object.entries(x.walletDetails).filter(([, v]) => typeof v === "string"))
+      : undefined,
+    tags: Array.isArray(x.tags) ? (x.tags as unknown[]).filter((t): t is string => typeof t === "string") : [],
+    folderName: str(x.folderName),
     favorite: Boolean(x.favorite),
     archived: Boolean(x.archivedAt) || x.archived === true,
   };
@@ -171,8 +185,26 @@ export function validateBackupEntries(rawEntries: unknown[]): ValidatedBackupEnt
       problems.push(`Entry ${i + 1}: invalid "${where}"`);
       return;
     }
-    entries.push(parsed.data);
-    typeCounts[parsed.data.entryType] += 1;
+    const entry = parsed.data;
+    // Organisation + wallet data is validated HERE (before anything is written)
+    // so a bad entry rejects the whole backup instead of failing mid-restore.
+    const tags = normalizeTags(entry.tags);
+    if (!tags.ok) {
+      problems.push(`Entry ${i + 1}: invalid "tags"`);
+      return;
+    }
+    entry.tags = tags.tags;
+    entry.folderName = normalizeFolderName(entry.folderName);
+    if (entry.entryType === "card" && entry.walletDetails && Object.keys(entry.walletDetails).length > 0) {
+      const w = validateWalletDetails(entry.walletKind ?? "card", entry.walletDetails, { lenient: true });
+      if (!w.ok) {
+        problems.push(`Entry ${i + 1}: invalid "walletDetails"`);
+        return;
+      }
+      entry.walletDetails = w.details;
+    }
+    entries.push(entry);
+    typeCounts[entry.entryType] += 1;
   });
 
   if (problems.length > 0) {

@@ -1,5 +1,7 @@
 import { openSavedUrl } from "../safeOpen";
-import React, { useMemo, useState } from "react";
+import { WalletBlock } from "../WalletBlock";
+import { MarkdownText } from "../MarkdownText";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -72,10 +74,17 @@ export default function Detail({
   const [importingTxt, setImportingTxt] = useState(false);
   const [oauthFilter, setOauthFilter] = useState("");
   const [showHistory, setShowHistory] = useState(false);
-  const [revealCard, setRevealCard] = useState(false);
+  const [folderList, setFolderList] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    if (!item.folderId) return;
+    api.folders().then(setFolderList).catch(() => {});
+  }, [item.folderId]);
+  const folderNameFor = (id: string) => folderList.find((f) => f.id === id)?.name ?? "Folder";
   const [revealCf, setRevealCf] = useState<Record<string, boolean>>({});
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareExp, setShareExp] = useState<"10" | "60" | "1440">("60");
+  const [shareExp, setShareExp] = useState<"10" | "60" | "1440" | "10080">("60");
+  const [shareViews, setShareViews] = useState<1 | 3 | 10>(1);
+  const [sharePass, setSharePass] = useState("");
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
 
@@ -223,14 +232,14 @@ export default function Detail({
       >
         <IconButton icon="chevron-back" onPress={onBack} label="Back" />
         <View style={{ flex: 1 }} />
-        {!offline && (
+        {!offline && item.entryType !== "card" && (
           <IconButton
             icon="share-social-outline"
             onPress={() => {
               setShareUrl(null);
               setShareOpen(true);
             }}
-            label="Share once"
+            label="Share securely"
           />
         )}
         <IconButton
@@ -1085,53 +1094,8 @@ export default function Detail({
             )}
           </Inset>
 
-          {/* Payment Card Details */}
-          {item.entryType === "card" && item.cardDetails ? (
-            <Inset style={{ gap: 8 }}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ color: c.accentLabel, fontSize: 10, fontWeight: "800", letterSpacing: 0.7 }}>
-                  PAYMENT CARD
-                </Text>
-                <Pressable onPress={() => setRevealCard((v) => !v)}>
-                  <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700" }}>
-                    {revealCard ? "Hide" : "Reveal"}
-                  </Text>
-                </Pressable>
-              </View>
-              {item.cardDetails.cardholderName ? (
-                <Text style={{ color: c.text, fontSize: 14, fontWeight: "800" }}>
-                  {item.cardDetails.cardholderName}
-                </Text>
-              ) : null}
-              {item.cardDetails.cardNumber ? (
-                <Pressable
-                  onPress={() => copy(item.cardDetails!.cardNumber, "Card number")}
-                  style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
-                >
-                  <Text style={{ color: c.text, fontSize: 16, fontWeight: "800", fontFamily: "monospace", letterSpacing: 1.5 }}>
-                    {revealCard && !privacyBlur
-                      ? item.cardDetails.cardNumber
-                      : `•••• •••• •••• ${item.cardDetails.cardNumber.replace(/\s+/g, "").slice(-4)}`}
-                  </Text>
-                  <Ionicons name="copy-outline" size={16} color={c.muted} />
-                </Pressable>
-              ) : null}
-              <View style={{ flexDirection: "row", gap: 16 }}>
-                {item.cardDetails.expiry ? (
-                  <Text style={{ color: c.muted, fontSize: 12, fontFamily: "monospace" }}>
-                    EXP {item.cardDetails.expiry}
-                  </Text>
-                ) : null}
-                {item.cardDetails.cvv ? (
-                  <Pressable onPress={() => copy(item.cardDetails!.cvv, "CVV")}>
-                    <Text style={{ color: c.muted, fontSize: 12, fontFamily: "monospace" }}>
-                      CVV {revealCard && !privacyBlur ? item.cardDetails.cvv : "•••"}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            </Inset>
-          ) : null}
+          {/* Wallet record: masked until PIN re-authentication */}
+          {item.entryType === "card" ? <WalletBlock item={item} copy={copy} privacyBlur={privacyBlur} /> : null}
 
           {/* Custom Fields & Developer Secrets */}
           {item.customFields && item.customFields.length > 0 ? (
@@ -1216,17 +1180,30 @@ export default function Detail({
             </Inset>
           ) : null}
 
+          {(item.tags && item.tags.length > 0) || item.folderId ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {item.folderId ? (
+                <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700", borderWidth: 1, borderColor: c.border, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  {folderNameFor(item.folderId)}
+                </Text>
+              ) : null}
+              {(item.tags ?? []).map((t) => (
+                <Text key={t} style={{ color: c.accentLabel, fontSize: 11, fontWeight: "700", backgroundColor: c.accentSoft, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  #{t}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+
           {item.notes ? (
             <Inset>
-              <Text
-                style={{
-                  color: c.muted,
-                  fontSize: 12,
-                  lineHeight: 18,
-                }}
-              >
-                {privacyBlur ? "••••••••••••" : item.notes}
-              </Text>
+              {privacyBlur ? (
+                <Text style={{ color: c.muted, fontSize: 12, lineHeight: 18 }}>••••••••••••</Text>
+              ) : item.entryType === "note" && item.noteFormat === "markdown" ? (
+                <MarkdownText source={item.notes} />
+              ) : (
+                <Text style={{ color: c.muted, fontSize: 12, lineHeight: 18 }}>{item.notes}</Text>
+              )}
             </Inset>
           ) : null}
         </Card>
@@ -1594,11 +1571,11 @@ export default function Detail({
         <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.72)", justifyContent: "center", padding: 20 }}>
           <Card style={{ gap: 12 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-              <Text style={{ color: c.text, fontSize: 16, fontWeight: "800" }}>One-Time Secret Link</Text>
+              <Text style={{ color: c.text, fontSize: 16, fontWeight: "800" }}>Secure share link</Text>
               <IconButton icon="close" onPress={() => setShareOpen(false)} />
             </View>
             <Text style={{ color: c.muted, fontSize: 12 }}>
-              Self-destructs after 1 view or when the timer expires.
+              Encrypted link that expires and can be revoked under Settings → Shared links. The key is only inside the link; it cannot be shown again, so copy it before closing.
             </Text>
             {!shareUrl ? (
               <>
@@ -1608,6 +1585,7 @@ export default function Detail({
                       { id: "10", label: "10m" },
                       { id: "60", label: "1h" },
                       { id: "1440", label: "24h" },
+                      { id: "10080", label: "7d" },
                     ] as const
                   ).map((o) => (
                     <Pressable
@@ -1629,14 +1607,55 @@ export default function Detail({
                     </Pressable>
                   ))}
                 </View>
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  {([1, 3, 10] as const).map((n) => (
+                    <Pressable
+                      key={n}
+                      onPress={() => setShareViews(n)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: shareViews === n }}
+                      accessibilityLabel={`Allow ${n} ${n === 1 ? "open" : "opens"}`}
+                      style={{
+                        flex: 1,
+                        minHeight: 44,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        backgroundColor: shareViews === n ? c.accentSoft : c.card2,
+                        borderColor: shareViews === n ? c.accent : c.border,
+                      }}
+                    >
+                      <Text style={{ color: shareViews === n ? c.accentLabel : c.text, fontWeight: "800", fontSize: 12 }}>
+                        {n === 1 ? "1 open" : `${n} opens`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <TextInput
+                  value={sharePass}
+                  onChangeText={setSharePass}
+                  placeholder="Optional passcode (6+ characters)"
+                  placeholderTextColor={c.faint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel="Optional passcode"
+                  style={{ color: c.text, backgroundColor: c.card2, borderRadius: 10, borderWidth: 1, borderColor: c.border, paddingHorizontal: 12, minHeight: 44 }}
+                />
                 <Button
-                  title="Generate One-Time Link"
+                  title="Create secure link"
                   icon="share-social-outline"
                   loading={shareBusy}
                   onPress={async () => {
                     setShareBusy(true);
                     try {
-                      const res = await api.createShare(item.id, shareExp);
+                      if (sharePass && sharePass.length < 6) {
+                        throw new Error("The passcode must be at least 6 characters.");
+                      }
+                      const res = await api.createShare(item.id, shareExp, {
+                        maxViews: shareViews,
+                        passcode: sharePass || undefined,
+                      });
                       setShareUrl(res.url);
                     } catch (e) {
                       Alert.alert("Error", (e as Error).message);

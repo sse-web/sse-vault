@@ -94,15 +94,23 @@ export async function POST(req: Request) {
       doc.encryptedCardDetails ? String(doc.encryptedCardDetails) : null,
       docHex
     );
+    // Wallet details (bank / identity / other) must be rotated with the rest,
+    // otherwise they would stay encrypted under the OLD key while the entry is
+    // stamped with the new key fingerprint.
+    const wallet = tryDecode(
+      doc.encryptedWalletDetails ? String(doc.encryptedWalletDetails) : null,
+      docHex
+    );
 
     let anyFailed =
-      pwd.failed || totp.failed || notes.failed || cf.failed || card.failed;
+      pwd.failed || totp.failed || notes.failed || cf.failed || card.failed || wallet.failed;
     let anyNeedsReencrypt =
       pwd.needsReencrypt ||
       totp.needsReencrypt ||
       notes.needsReencrypt ||
       cf.needsReencrypt ||
       card.needsReencrypt ||
+      wallet.needsReencrypt ||
       doc.keyFingerprint !== activeFingerprint ||
       (storeHex && docHex !== activeHex);
 
@@ -168,6 +176,9 @@ export async function POST(req: Request) {
           card.value,
           activeHex
         );
+      }
+      if (wallet.value !== null) {
+        updates.encryptedWalletDetails = encryptSecretWithKey(wallet.value, activeHex);
       }
       if (rawCodes.length > 0) {
         updates.securityCodes = nextCodes;

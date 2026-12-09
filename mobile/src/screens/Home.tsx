@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -14,7 +14,7 @@ import { api } from "../api";
 import { useVault, type AppGroup } from "../vault";
 import { useAuth } from "../auth";
 import { usePrefs } from "../prefs";
-import { CATEGORIES, type Category } from "../types";
+import { CATEGORIES, type Category, type Folder } from "../types";
 import { Banner, Chip, Empty, SiteIcon, StatBox } from "../ui";
 import { UpdateNotice } from "../Update";
 import { SwipeableRow, UndoSnack, useUndoSnack } from "../Swipe";
@@ -68,6 +68,18 @@ export default function Home({
   const [cat, setCat] = useState<Category | "all">("all");
   const [sortBy, setSortBy] = useState<SortMode>("favorites");
   const [compact, setCompact] = useState(false);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folderSel, setFolderSel] = useState<string | "none" | null>(null);
+  const [tagSel, setTagSel] = useState<string | null>(null);
+  useEffect(() => {
+    // Folders are optional sugar: an offline / failed load simply hides the folder chips.
+    api.folders().then(setFolders).catch(() => {});
+  }, [items.length]);
+  const topTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of items) for (const t of i.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return Array.from(counts, ([tag, n]) => ({ tag, n })).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag)).slice(0, 12);
+  }, [items]);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDomains, setSelectedDomains] = useState<string[]>([]);
 
@@ -126,12 +138,14 @@ export default function Home({
       if (filter === "cards" && !its.some((i) => i.entryType === "card")) return false;
       if (filter === "favorites" && !its.some((i) => i.favorite)) return false;
       if (cat !== "all" && !its.some((i) => i.category === cat)) return false;
+      if (folderSel !== null && !its.some((i) => (i.folderId ?? "none") === folderSel)) return false;
+      if (tagSel !== null && !its.some((i) => (i.tags ?? []).includes(tagSel))) return false;
       if (!needle) return true;
       return (
         g.appName.toLowerCase().includes(needle) ||
         g.domainKey.toLowerCase().includes(needle) ||
         its.some((i) =>
-          [i.label, i.email, i.username, i.oauthProvider].some((v) =>
+          [i.label, i.email, i.username, i.oauthProvider, ...(i.tags ?? []), i.walletSummary?.title, i.walletSummary?.subtitle].some((v) =>
             (v || "").toLowerCase().includes(needle)
           )
         )
@@ -164,7 +178,7 @@ export default function Home({
         a.appName.localeCompare(b.appName)
       );
     });
-  }, [groups, q, filter, cat, sortBy]);
+  }, [groups, q, filter, cat, sortBy, folderSel, tagSel]);
 
   const totpCount = items.filter((i) => Boolean(i.totpSecret)).length;
   const unusedKeys = items.reduce(
@@ -347,7 +361,7 @@ export default function Home({
               { id: "totp", label: "TOTP" },
               { id: "keys", label: "Keys" },
               { id: "notes", label: "Notes" },
-              { id: "cards", label: "Cards" },
+              { id: "cards", label: "Wallet" },
               { id: "favorites", label: "Favorites" },
             ] as const
           ).map((t) => {
@@ -577,7 +591,33 @@ export default function Home({
       <FlatList
         data={filtered}
         keyExtractor={(g) => g.domainKey}
-        ListHeaderComponent={header}
+        ListHeaderComponent={
+          <>
+            {header}
+            {folders.length > 0 || topTags.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                accessibilityLabel="Folders and tags"
+                contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 10, gap: 6 }}
+              >
+                {folders.length > 0 ? (
+                  <>
+                    <Chip label="All folders" active={folderSel === null} onPress={() => setFolderSel(null)} />
+                    {folders.map((f) => (
+                      <Chip key={f.id} label={`${f.name} ${f.itemCount}`} active={folderSel === f.id} onPress={() => setFolderSel(folderSel === f.id ? null : f.id)} />
+                    ))}
+                    <Chip label="No folder" active={folderSel === "none"} onPress={() => setFolderSel(folderSel === "none" ? null : "none")} />
+                  </>
+                ) : null}
+                {tagSel ? <Chip label={`#${tagSel} ✕`} active onPress={() => setTagSel(null)} /> : null}
+                {topTags.filter((t) => t.tag !== tagSel).map((t) => (
+                  <Chip key={t.tag} label={`#${t.tag} ${t.n}`} onPress={() => setTagSel(t.tag)} />
+                ))}
+              </ScrollView>
+            ) : null}
+          </>
+        }
         contentContainerStyle={{
           paddingHorizontal: 16,
           paddingTop: 8,

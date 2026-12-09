@@ -30,6 +30,12 @@ export const RATE_RULES = {
   passkeyManage: { scope: "passkey-manage", limit: 15, windowMs: 10 * 60 * 1000 },
   reauth: { scope: "reauth", limit: 10, windowMs: 10 * 60 * 1000 },
   notificationPrefs: { scope: "notification-prefs", limit: 30, windowMs: 10 * 60 * 1000 },
+  walletReveal: { scope: "wallet-reveal", limit: 30, windowMs: 10 * 60 * 1000 },
+  shareCreate: { scope: "share-create", limit: 20, windowMs: 10 * 60 * 1000 },
+  shareManage: { scope: "share-manage", limit: 60, windowMs: 10 * 60 * 1000 },
+  /** Public recipients: subject is an HMAC of the client IP + share id, never the raw IP. */
+  shareAccess: { scope: "share-access", limit: 20, windowMs: 10 * 60 * 1000 },
+  folderManage: { scope: "folder-manage", limit: 60, windowMs: 10 * 60 * 1000 },
   notificationRead: { scope: "notification-read", limit: 120, windowMs: 10 * 60 * 1000 },
 } satisfies Record<string, RateLimitRule>;
 

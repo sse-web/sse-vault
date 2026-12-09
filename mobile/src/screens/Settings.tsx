@@ -50,7 +50,7 @@ const AUTO_LOCK: { m: number; label: string }[] = [
   { m: 0, label: "Only when closed" },
 ];
 
-export default function Settings({ onImport, onTrash, onArchive, onDevices, onNotifications }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void; onNotifications: () => void }) {
+export default function Settings({ onImport, onTrash, onArchive, onDevices, onNotifications, onFolders, onShares }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void; onNotifications: () => void; onFolders: () => void; onShares: () => void }) {
   const {
     user,
     pinStatus,
@@ -540,6 +540,18 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
             title="Trash Bin (30-Day Recovery)"
             subtitle="Restore or permanently erase deleted items"
             onPress={offline ? undefined : onTrash}
+          />
+          <SettingsRow
+            icon="folder-outline"
+            title="Folders"
+            subtitle="Organise entries; deleting a folder never deletes entries"
+            onPress={offline ? undefined : onFolders}
+          />
+          <SettingsRow
+            icon="link-outline"
+            title="Shared links"
+            subtitle="Revoke links and see when they were opened"
+            onPress={offline ? undefined : onShares}
           />
           <SettingsRow
             icon="notifications-outline"

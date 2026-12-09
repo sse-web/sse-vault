@@ -27,6 +27,8 @@ import { useVault } from "@/components/VaultContext";
 import { SiteIcon } from "@/components/SiteIcon";
 import { SwipeRow } from "@/components/SwipeRow";
 import { KeyRecoveryBanner } from "@/components/KeyRecoveryBanner";
+import { FolderBar } from "@/components/FolderBar";
+import { markdownToPlain } from "@/lib/markdown-lite";
 import { VAULT_CATEGORIES, type VaultCategory } from "@/lib/vault-types";
 
 type AppFilter = "all" | "oauth" | "totp" | "keys" | "notes" | "cards" | "favorites";
@@ -47,6 +49,10 @@ export default function VaultAppsDirectoryPage() {
     refreshVault,
     archiveItems,
     trashItems,
+    folders,
+    folderFilter,
+    tagFilter,
+    refreshFolders,
   } = useVault();
 
   const [query, setQuery] = useState("");
@@ -82,9 +88,33 @@ export default function VaultAppsDirectoryPage() {
     await trashItems(ids, appName);
   }
 
+  // Per-app search text and folder/tag membership (client-side: tags and folders are
+  // plaintext metadata; note bodies are already decrypted in memory for the open vault).
+  const domainIndex = useMemo(() => {
+    const folderNames = new Map(folders.map((f) => [f.id, f.name.toLowerCase()]));
+    const idx = new Map<string, { text: string; folderIds: Set<string | "none">; tags: Set<string> }>();
+    for (const it of items) {
+      const entry = idx.get(it.domainKey) ?? { text: "", folderIds: new Set(), tags: new Set() };
+      entry.text += ` ${it.label} ${it.appName} ${it.email ?? ""} ${it.username ?? ""} ${it.tags.join(" ")} ${
+        it.folderId ? folderNames.get(it.folderId) ?? "" : ""
+      } ${it.walletSummary?.title ?? ""} ${it.walletSummary?.subtitle ?? ""} ${
+        it.entryType === "note" && it.notes
+          ? it.noteFormat === "markdown" ? markdownToPlain(it.notes) : it.notes
+          : ""
+      }`.toLowerCase();
+      entry.folderIds.add(it.folderId ?? "none");
+      it.tags.forEach((t) => entry.tags.add(t));
+      idx.set(it.domainKey, entry);
+    }
+    return idx;
+  }, [items, folders]);
+
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = appGroups.filter((g) => {
+      const meta = domainIndex.get(g.domainKey);
+      if (folderFilter !== null && !meta?.folderIds.has(folderFilter)) return false;
+      if (tagFilter !== null && !meta?.tags.has(tagFilter)) return false;
       if (filter === "oauth" && g.oauthCount === 0) return false;
       if (filter === "totp" && g.totpCount === 0) return false;
       if (filter === "keys" && g.totalCodesCount === 0) return false;
@@ -101,7 +131,8 @@ export default function VaultAppsDirectoryPage() {
       return (
         g.appName.toLowerCase().includes(q) ||
         g.domainKey.toLowerCase().includes(q) ||
-        g.previewIdentities.some((id) => id.toLowerCase().includes(q))
+        g.previewIdentities.some((id) => id.toLowerCase().includes(q)) ||
+        Boolean(meta?.text.includes(q))
       );
     });
 
@@ -117,7 +148,7 @@ export default function VaultAppsDirectoryPage() {
         a.appName.localeCompare(b.appName)
       );
     });
-  }, [appGroups, query, filter, categoryFilter, sortBy]);
+  }, [appGroups, query, filter, categoryFilter, sortBy, domainIndex, folderFilter, tagFilter]);
 
   const totals = useMemo(() => {
     const totalTotp = items.filter((i) => Boolean(i.totpSecret)).length;
@@ -292,6 +323,8 @@ export default function VaultAppsDirectoryPage() {
           </button>
         </div>
 
+        <FolderBar />
+
         {/* Scrollable Pill Filter Bar (zero mobile wrapping overflow!) */}
         <div className="no-scrollbar vault-filter-row flex min-w-0 items-center gap-2 overflow-x-auto pb-1">
           <div className="vault-inset flex shrink-0 items-center gap-1 rounded-full p-1">
@@ -302,6 +335,8 @@ export default function VaultAppsDirectoryPage() {
                 { id: "totp", label: "TOTP" },
                 { id: "keys", label: "Keys" },
                 { id: "favorites", label: "Favorites" },
+                { id: "notes", label: "Notes" },
+                { id: "cards", label: "Wallet" },
               ] as const
             ).map((tab) => (
               <button
@@ -416,6 +451,63 @@ export default function VaultAppsDirectoryPage() {
                 {selectedDomains.length} app group(s) selected
               </span>
               <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Move selected to folder"
+                  disabled={bulkBusy || selectedDomains.length === 0}
+                  defaultValue=""
+                  onChange={async (e) => {
+                    const target = e.target.value;
+                    e.target.value = "";
+                    if (!target) return;
+                    const ids = items.filter((i) => selectedDomains.includes(i.domainKey)).map((i) => i.id);
+                    if (!ids.length) return;
+                    setBulkBusy(true);
+                    try {
+                      await fetch("/api/vault/bulk", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "move", ids, folderId: target === "__none__" ? null : target }),
+                      });
+                      await Promise.all([refreshVault(), refreshFolders()]);
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="vault-input rounded-xl px-2 py-1.5 text-xs font-bold"
+                >
+                  <option value="">Move to folder…</option>
+                  <option value="__none__">No folder</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={bulkBusy || selectedDomains.length === 0}
+                  onClick={async () => {
+                    const raw = window.prompt("Tag to add to the selected entries:");
+                    if (!raw || !raw.trim()) return;
+                    const ids = items.filter((i) => selectedDomains.includes(i.domainKey)).map((i) => i.id);
+                    setBulkBusy(true);
+                    try {
+                      const res = await fetch("/api/vault/bulk", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "addTags", ids, tags: [raw] }),
+                      });
+                      const j = await res.json().catch(() => null);
+                      if (j?.skippedFull) window.alert(`${j.skippedFull} entr${j.skippedFull === 1 ? "y was" : "ies were"} skipped (10-tag limit).`);
+                      await refreshVault();
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="vault-inset rounded-xl px-3 py-1.5 text-xs font-bold disabled:opacity-40"
+                >
+                  + Tag
+                </button>
                 <select
                   disabled={bulkBusy || selectedDomains.length === 0}
                   defaultValue=""

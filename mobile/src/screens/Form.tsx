@@ -15,9 +15,13 @@ import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
 import { QrScannerModal, pickAndDecodeQrImage, type ScannedTotpResult } from "../QrScannerModal";
 import { useVault } from "../vault";
+import { api } from "../api";
+import { useReauth } from "../reauth";
+import { WALLET_KINDS, WALLET_SPECS, type WalletDetails, type WalletKind } from "../lib/wallet";
+import { MAX_TAGS_PER_ITEM, normalizeTags } from "../lib/organize";
+import type { Folder } from "../types";
 import {
   CATEGORIES,
-  type CardDetails,
   type Category,
   type CustomField,
   type EntryType,
@@ -114,15 +118,37 @@ export default function Form({
   const [entryType, setEntryType] = useState<EntryType>(
     existing?.entryType || "login"
   );
-  const [cardDetails, setCardDetails] = useState<CardDetails>(
-    existing?.cardDetails || {
-      cardholderName: "",
-      cardNumber: "",
-      expiry: "",
-      cvv: "",
-      billingZip: "",
+  // ---- Phase 3: wallet kinds, tags, folder, note format ----------------------
+  const { requestReauth } = useReauth();
+  const [walletKind, setWalletKind] = useState<WalletKind>(existing?.walletKind ?? "card");
+  const [walletDetails, setWalletDetails] = useState<WalletDetails>(existing?.walletDetails ?? {});
+  // Existing wallet records arrive masked: their details load (after PIN) only if the user wants to edit them.
+  const [walletLoaded, setWalletLoaded] = useState(!existing || !existing.walletMasked);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [tagsText, setTagsText] = useState((existing?.tags ?? []).join(", "));
+  const [folderId, setFolderId] = useState<string | null>(existing?.folderId ?? null);
+  const [folderList, setFolderList] = useState<Folder[]>([]);
+  const [noteFormat, setNoteFormat] = useState<"plain" | "markdown">(existing?.noteFormat ?? "plain");
+  useEffect(() => {
+    api.folders().then(setFolderList).catch(() => {});
+  }, []);
+
+  const unlockWallet = async () => {
+    if (!existing) return;
+    setWalletBusy(true);
+    try {
+      const token = await requestReauth("Confirm your PIN to view and edit this record's sensitive details.");
+      if (!token) return;
+      const r = await api.revealWallet(existing.id, token);
+      setWalletKind(r.walletKind);
+      setWalletDetails(r.walletDetails);
+      setWalletLoaded(true);
+    } catch (e) {
+      Alert.alert("Could not unlock", (e as Error).message);
+    } finally {
+      setWalletBusy(false);
     }
-  );
+  };
   const [customFields, setCustomFields] = useState<CustomField[]>(
     existing?.customFields || []
   );
@@ -473,13 +499,32 @@ export default function Form({
             ? "https://secure-note.local"
             : "https://payment-cards.local");
 
+    const tagList = normalizeTags(tagsText.split(/[,\n]/).map((t) => t.trim()).filter(Boolean));
+    if (!tagList.ok) {
+      setError(tagList.error);
+      Alert.alert("Tags", tagList.error);
+      return;
+    }
+
     const payload: ItemInput = {
       entryType,
       label: label.trim(),
       url: resolvedUrl,
       expectedDomain: entryType === "login" ? lockedDomain || undefined : undefined,
       customFields: customFields.filter((f) => f.label.trim() || f.value.trim()),
-      cardDetails: entryType === "card" ? cardDetails : null,
+      ...(entryType === "card"
+        ? walletLoaded
+          ? {
+              walletKind,
+              walletDetails: Object.fromEntries(
+                Object.entries(walletDetails).filter(([, v]) => typeof v === "string" && v.trim())
+              ) as Record<string, string>,
+            }
+          : {}
+        : { cardDetails: null }),
+      tags: tagList.tags,
+      folderId,
+      ...(entryType === "note" ? { noteFormat } : {}),
       authType,
       oauthProvider: authType === "oauth" ? resolvedOAuthProvider : "",
       oauthProviderDomain: authType === "oauth" ? resolvedOAuthDomain : "",
@@ -500,7 +545,17 @@ export default function Form({
     setSaving(true);
     try {
       if (existing) {
-        await updateItemSafe(existing.id, payload);
+        let reauthToken: string | undefined;
+        if (entryType === "card" && walletLoaded) {
+          // Changing sensitive wallet data on an existing record needs a fresh PIN confirmation.
+          const t = await requestReauth("Confirm your PIN to save changes to this wallet record.");
+          if (!t) {
+            setSaving(false);
+            return;
+          }
+          reauthToken = t;
+        }
+        await updateItemSafe(existing.id, payload, reauthToken ? { reauthToken } : undefined);
       } else {
         await createItemSafe(payload);
       }
@@ -788,55 +843,71 @@ export default function Form({
           </Inset>
         ) : null}
 
-        {/* Payment Card Fields (when Entry Type = Card) */}
+        {/* Wallet record (cards, bank accounts, identity documents, other) */}
         {entryType === "card" ? (
           <Inset style={{ gap: 6, marginBottom: 14 }}>
             <Text style={{ color: c.accentLabel, fontSize: 11, fontWeight: "800", letterSpacing: 0.6 }}>
-              ENCRYPTED PAYMENT CARD DETAILS
+              ENCRYPTED WALLET RECORD
             </Text>
-            <Field
-              label="Cardholder Name"
-              value={cardDetails.cardholderName}
-              onChangeText={(v) => setCardDetails((p) => ({ ...p, cardholderName: v }))}
-              placeholder="Name on card"
-              autoCapitalize="words"
-            />
-            <Field
-              label="Card Number"
-              value={cardDetails.cardNumber}
-              onChangeText={(v) => setCardDetails((p) => ({ ...p, cardNumber: v }))}
-              placeholder="4532 •••• •••• ••••"
-              keyboardType="numeric"
-              style={{ fontFamily: "monospace" }}
-            />
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <Field
-                  label="Expiry"
-                  value={cardDetails.expiry}
-                  onChangeText={(v) => setCardDetails((p) => ({ ...p, expiry: v }))}
-                  placeholder="MM/YY"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Field
-                  label="CVV"
-                  value={cardDetails.cvv}
-                  onChangeText={(v) => setCardDetails((p) => ({ ...p, cvv: v }))}
-                  placeholder="•••"
-                  secureTextEntry
-                  keyboardType="numeric"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Field
-                  label="ZIP / PIN"
-                  value={cardDetails.billingZip}
-                  onChangeText={(v) => setCardDetails((p) => ({ ...p, billingZip: v }))}
-                  placeholder="400001"
-                />
-              </View>
-            </View>
+            {walletLoaded ? (
+              <>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", marginBottom: 6 }}>
+                  {WALLET_KINDS.map((k) => (
+                    <Chip
+                      key={k}
+                      label={WALLET_SPECS[k].label}
+                      color={c.accent}
+                      active={walletKind === k}
+                      onPress={() => {
+                        if (!isEdit) setWalletKind(k);
+                      }}
+                    />
+                  ))}
+                </View>
+                <Text style={{ color: c.muted, fontSize: 11, marginBottom: 6 }}>
+                  {WALLET_SPECS[walletKind].description} Do not store online-banking passwords (use a Login) or scans of documents.
+                </Text>
+                {WALLET_SPECS[walletKind].fields.map((f) =>
+                  f.options ? (
+                    <View key={f.key} style={{ marginBottom: 8 }}>
+                      <Text style={{ color: c.muted, fontSize: 12, fontWeight: "700", marginBottom: 4 }}>{f.label}</Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+                        {f.options.map((o) => (
+                          <Chip
+                            key={o.value}
+                            label={o.label}
+                            color={c.accent}
+                            active={walletDetails[f.key] === o.value}
+                            onPress={() => setWalletDetails((p) => ({ ...p, [f.key]: o.value }))}
+                          />
+                        ))}
+                      </View>
+                    </View>
+                  ) : (
+                    <Field
+                      key={f.key}
+                      label={f.label}
+                      value={walletDetails[f.key] ?? ""}
+                      onChangeText={(v) => setWalletDetails((p) => ({ ...p, [f.key]: v }))}
+                      placeholder={f.placeholder}
+                      keyboardType={f.inputMode === "numeric" ? "numeric" : "default"}
+                      secureTextEntry={f.sensitive && f.key === "cvv"}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={f.maxLength}
+                      style={f.sensitive ? { fontFamily: "monospace" } : undefined}
+                    />
+                  )
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={{ color: c.muted, fontSize: 12 }}>
+                  Sensitive details are hidden. Unlock them with your PIN to view or change them. You can still edit the name, tags and folder without unlocking.
+                </Text>
+                <Button title="Unlock details with PIN" icon="lock-open-outline" loading={walletBusy} onPress={unlockWallet} variant="ghost" />
+              </>
+            )}
           </Inset>
         ) : null}
 
@@ -2125,12 +2196,47 @@ export default function Form({
           ))}
         </View>
 
+        {folderList.length > 0 ? (
+          <>
+            <Text style={{ color: c.muted, fontSize: 12, fontWeight: "700", marginBottom: 6 }}>Folder</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", marginBottom: 8 }}>
+              <Chip label="No folder" color={c.muted} active={folderId === null} onPress={() => setFolderId(null)} />
+              {folderList.map((f) => (
+                <Chip key={f.id} label={f.name} color={c.accent} active={folderId === f.id} onPress={() => setFolderId(f.id)} />
+              ))}
+            </View>
+          </>
+        ) : null}
+
         <Field
-          label="Encrypted Notes (optional)"
+          label={`Tags (comma separated, max ${MAX_TAGS_PER_ITEM})`}
+          value={tagsText}
+          onChangeText={setTagsText}
+          placeholder="work, finance"
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        <Text style={{ color: c.faint, fontSize: 10, marginTop: -8, marginBottom: 10 }}>
+          Tags and folder names are not encrypted. Do not put secrets in them.
+        </Text>
+
+        {entryType === "note" ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", marginBottom: 6 }}>
+            <Chip label="Plain text" color={c.accent} active={noteFormat === "plain"} onPress={() => setNoteFormat("plain")} />
+            <Chip label="Rich text (Markdown)" color={c.accent} active={noteFormat === "markdown"} onPress={() => setNoteFormat("markdown")} />
+          </View>
+        ) : null}
+        <Field
+          label={entryType === "note" ? "Secure note" : "Encrypted Notes (optional)"}
           value={notes}
           onChangeText={setNotes}
-          placeholder="Recovery hints, security questions, billing notes..."
+          placeholder={
+            entryType === "note" && noteFormat === "markdown"
+              ? "# Heading\n**bold**, _italic_\n- bullet\n- [ ] checklist"
+              : "Recovery hints, security questions, billing notes..."
+          }
           multiline
+          maxLength={5000}
           autoCapitalize="sentences"
         />
 

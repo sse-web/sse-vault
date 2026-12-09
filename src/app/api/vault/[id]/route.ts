@@ -17,7 +17,10 @@ import {
   isUrlAllowedForDomain,
   normalizeWebsiteUrl,
 } from "@/lib/domain";
-import { serializeVaultDoc } from "@/lib/vault-serializer";
+import { serializeVaultDoc, wantsMaskedWallet } from "@/lib/vault-serializer";
+import { prepareOrganization, prepareWallet } from "@/lib/vault-fields";
+import { REAUTH_HEADER, reauthRequiredResponseBody, verifyReauthToken } from "@/lib/reauth";
+import { logVaultActivity } from "@/lib/activity";
 import { resolveOAuthProviderDomain } from "@/lib/oauth-links";
 import type {
   StoredPasswordHistoryItem,
@@ -26,6 +29,8 @@ import type {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_CACHE = { "Cache-Control": "no-store" };
 
 const customFieldSchema = z.object({
   id: z.string().trim().max(64).optional(),
@@ -61,6 +66,11 @@ const updateItemSchema = z.object({
   totpSecret: z.string().trim().max(512).optional(),
   customFields: z.array(customFieldSchema).max(30).optional(),
   cardDetails: cardDetailsSchema.nullable().optional(),
+  noteFormat: z.enum(["plain", "markdown"]).optional(),
+  walletKind: z.enum(["card", "bank", "identity", "other"]).optional(),
+  walletDetails: z.record(z.string(), z.unknown()).optional(),
+  tags: z.array(z.string().max(60)).max(20).optional(),
+  folderId: z.string().max(40).nullable().optional(),
   notes: z.string().trim().max(5000).optional(),
   favorite: z.boolean().optional(),
   archived: z.boolean().optional(),
@@ -258,7 +268,39 @@ export async function PATCH(
     reencryptedSecretField = true;
   }
 
-  if (d.cardDetails !== undefined) {
+  // ---- Phase 3: organisation, note format, wallet -------------------------
+  const org = await prepareOrganization(ctx.userId, { tags: d.tags, folderId: d.folderId });
+  if (!org.ok) {
+    return NextResponse.json({ error: org.error, code: org.code }, { status: 400, headers: NO_CACHE });
+  }
+  if (org.tags !== undefined) updates.tags = org.tags;
+  if (org.folderId !== undefined) updates.folderId = org.folderId;
+  if (d.noteFormat !== undefined && nextEntryType === "note") updates.noteFormat = d.noteFormat;
+
+  let walletTouched = false;
+  if (d.walletDetails !== undefined || d.walletKind !== undefined) {
+    if (nextEntryType !== "card") {
+      return NextResponse.json({ error: "Wallet details can only be set on wallet records.", code: "INVALID_WALLET" }, { status: 400, headers: NO_CACHE });
+    }
+    if (d.walletDetails === undefined) {
+      return NextResponse.json({ error: "Send the full wallet details to change the record type.", code: "INVALID_WALLET" }, { status: 400, headers: NO_CACHE });
+    }
+    // Changing sensitive wallet data needs a recent PIN re-authentication.
+    if (!verifyReauthToken(req.headers.get(REAUTH_HEADER), { userId: ctx.userId, sessionId: ctx.sessionId })) {
+      return NextResponse.json(reauthRequiredResponseBody(), { status: 403, headers: NO_CACHE });
+    }
+    const w = prepareWallet(d.walletKind ?? (existing.walletKind as string | undefined), d.walletDetails);
+    if (!w.ok) {
+      return NextResponse.json({ error: w.error, code: w.code }, { status: 400, headers: NO_CACHE });
+    }
+    updates.walletKind = w.wallet.walletKind;
+    updates.encryptedCardDetails = w.wallet.encryptedCardDetails;
+    updates.encryptedWalletDetails = w.wallet.encryptedWalletDetails;
+    walletTouched = true;
+    reencryptedSecretField = true;
+  }
+
+  if (d.cardDetails !== undefined && !walletTouched) {
     updates.encryptedCardDetails =
       nextEntryType === "card" && d.cardDetails
         ? encryptSecret(JSON.stringify(d.cardDetails))
@@ -328,7 +370,11 @@ export async function PATCH(
       const cf = decryptWithFallback(String(existing.encryptedCustomFields), existingHex);
       if (cf.value !== null) updates.encryptedCustomFields = encryptSecret(cf.value);
     }
-    if (d.cardDetails === undefined && existing.encryptedCardDetails) {
+    if (!walletTouched && existing.encryptedWalletDetails) {
+      const wd = decryptWithFallback(String(existing.encryptedWalletDetails), existingHex);
+      if (wd.value !== null) updates.encryptedWalletDetails = encryptSecret(wd.value);
+    }
+    if (d.cardDetails === undefined && !walletTouched && existing.encryptedCardDetails) {
       const cd = decryptWithFallback(String(existing.encryptedCardDetails), existingHex);
       if (cd.value !== null) updates.encryptedCardDetails = encryptSecret(cd.value);
     }
@@ -349,8 +395,9 @@ export async function PATCH(
   await vaultItems.updateOne({ _id: oid, ownerUserId: ctx.userId }, { $set: updates });
   const updated = await vaultItems.findOne({ _id: oid });
 
+  if (walletTouched) await logVaultActivity(ctx.userId, "wallet_change", "Edited a wallet record (re-authenticated)");
   return NextResponse.json(
-    { ok: true, item: updated ? serializeVaultDoc(updated) : null },
+    { ok: true, item: updated ? serializeVaultDoc(updated, { maskWallet: wantsMaskedWallet(req) }) : null },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

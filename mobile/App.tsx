@@ -25,7 +25,10 @@ import Settings from "./src/screens/Settings";
 import Trash from "./src/screens/Trash";
 import Archive from "./src/screens/Archive";
 import Devices from "./src/screens/Devices";
+import { ReauthProvider } from "./src/reauth";
 import Notifications from "./src/screens/Notifications";
+import Folders from "./src/screens/Folders";
+import SharedLinks from "./src/screens/SharedLinks";
 import { WhatsNewModal, useWhatsNewAutoOpen } from "./src/WhatsNew";
 
 type Tab = "vault" | "auth" | "security" | "settings";
@@ -34,6 +37,8 @@ type Overlay =
   | { kind: "domain"; domainKey: string }
   | { kind: "devices" }
   | { kind: "notifications" }
+  | { kind: "folders" }
+  | { kind: "shares" }
   | {
       kind: "form";
       id?: string;
@@ -293,6 +298,10 @@ function Main() {
     body = <Import onClose={back} />;
   } else if (overlay?.kind === "trash") {
     body = <Trash onBack={back} />;
+  } else if (overlay?.kind === "folders") {
+    body = <Folders onBack={back} />;
+  } else if (overlay?.kind === "shares") {
+    body = <SharedLinks onBack={back} />;
   } else if (overlay?.kind === "notifications") {
     body = <Notifications onBack={back} />;
   } else if (overlay?.kind === "devices") {
@@ -333,6 +342,8 @@ function Main() {
               onArchive={() => setOverlay({ kind: "archive" })}
               onDevices={() => setOverlay({ kind: "devices" })}
               onNotifications={() => setOverlay({ kind: "notifications" })}
+              onFolders={() => setOverlay({ kind: "folders" })}
+              onShares={() => setOverlay({ kind: "shares" })}
             />
           )}
         </Enter>
@@ -423,9 +434,11 @@ function Root() {
   if (phase === "pinSetup" || phase === "pinReset" || phase === "locked") return <PinScreen />;
   return (
     <VaultProvider>
-      <ScreenErrorBoundary>
-        <Main key={themeVersion} />
-      </ScreenErrorBoundary>
+      <ReauthProvider>
+        <ScreenErrorBoundary>
+          <Main key={themeVersion} />
+        </ScreenErrorBoundary>
+      </ReauthProvider>
     </VaultProvider>
   );
 }

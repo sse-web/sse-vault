@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { buildWalletSummary } from "./lib/wallet";
 import { useAuth } from "./auth";
 import {
   enqueueOfflineOp,
@@ -36,7 +37,7 @@ interface VaultCtx {
   refresh: () => Promise<void>;
   syncQueue: () => Promise<void>;
   createItemSafe: (body: ItemInput) => Promise<VaultItem | null>;
-  updateItemSafe: (id: string, body: ItemInput) => Promise<void>;
+  updateItemSafe: (id: string, body: ItemInput, opts?: { reauthToken?: string }) => Promise<void>;
   toggleCodeSafe: (itemId: string, codeId: string, used: boolean) => Promise<void>;
   deleteItemSafe: (id: string) => Promise<void>;
   archiveItemsSafe: (ids: string[], archived: boolean) => Promise<void>;
@@ -55,6 +56,10 @@ function normalizeVaultItem(raw: VaultItem): VaultItem {
     customFields: Array.isArray(raw.customFields) ? raw.customFields : [],
     passwordHistory: Array.isArray(raw.passwordHistory) ? raw.passwordHistory : [],
     cardDetails: raw.cardDetails ?? null,
+    // Entries cached by older app versions have none of the Phase 3 fields.
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    folderId: raw.folderId ?? null,
+    noteFormat: raw.noteFormat === "markdown" ? "markdown" : "plain",
   };
 }
 
@@ -210,7 +215,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           locked: false,
         })),
         customFields: body.customFields || [],
-        cardDetails: body.cardDetails || null,
+        // Offline placeholder: only the masked summary is cached, never the wallet secrets.
+        cardDetails: null,
+        walletKind: body.entryType === "card" ? body.walletKind ?? "card" : null,
+        walletDetails: null,
+        walletMasked: body.entryType === "card",
+        walletSummary:
+          body.entryType === "card" && body.walletDetails
+            ? buildWalletSummary(body.walletKind ?? "card", body.walletDetails)
+            : null,
+        tags: body.tags ?? [],
+        folderId: body.folderId ?? null,
+        noteFormat: body.noteFormat ?? "plain",
         passwordHistory: [],
         notes: body.notes?.trim() || null,
         favorite: Boolean(body.favorite),
@@ -232,11 +248,15 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateItemSafe = useCallback(
-    async (id: string, body: ItemInput) => {
+    async (id: string, body: ItemInput, opts?: { reauthToken?: string }) => {
       if (!offline) {
-        await api.updateItem(id, body);
+        await api.updateItem(id, body, opts?.reauthToken);
         await refresh();
         return;
+      }
+      // Sensitive wallet changes need a live PIN re-authentication, so they are never queued.
+      if (body.walletDetails) {
+        throw new Error("Changing wallet details needs an internet connection.");
       }
       const q = await enqueueOfflineOp({
         id: `op_${Date.now()}`,
@@ -264,6 +284,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
               ...(body.hasPasskey !== undefined ? { hasPasskey: body.hasPasskey } : {}),
               ...(body.customFields !== undefined ? { customFields: body.customFields } : {}),
               ...(body.cardDetails !== undefined ? { cardDetails: body.cardDetails } : {}),
+              ...(body.tags !== undefined ? { tags: body.tags } : {}),
+              ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
+              ...(body.noteFormat !== undefined ? { noteFormat: body.noteFormat } : {}),
               updatedAt: new Date().toISOString(),
             }
       );

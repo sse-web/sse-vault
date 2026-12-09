@@ -9,7 +9,7 @@ import {
   getActiveKeyHex,
   shouldStoreHexcodeInDb,
 } from "@/lib/crypto";
-import { serializeVaultDoc } from "@/lib/vault-serializer";
+import { serializeVaultDoc, wantsMaskedWallet } from "@/lib/vault-serializer";
 import type { StoredSecurityCode } from "@/lib/vault-types";
 
 export const runtime = "nodejs";
@@ -115,7 +115,7 @@ export async function PATCH(
   });
 
   return NextResponse.json(
-    { ok: true, item: updatedDoc ? serializeVaultDoc(updatedDoc) : null },
+    { ok: true, item: updatedDoc ? serializeVaultDoc(updatedDoc, { maskWallet: wantsMaskedWallet(req) }) : null },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

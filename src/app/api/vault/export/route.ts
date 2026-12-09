@@ -64,7 +64,14 @@ async function loadExportEntries(ownerUserId: string, rawIds?: string[]) {
     .find(filter)
     .sort({ domainKey: 1, updatedAt: -1 })
     .toArray();
-  return docs.map(serializeVaultDoc);
+  // Folder ids are meaningless in another account, so backups carry the folder NAME.
+  const { vaultFolders } = await getVaultCollections();
+  const folderDocs = await vaultFolders.find({ ownerUserId }).toArray();
+  const folderNames = new Map(folderDocs.map((f) => [String(f._id), String(f.name)]));
+  return docs.map((d) => {
+    const dto = serializeVaultDoc(d);
+    return { ...dto, folderName: dto.folderId ? folderNames.get(dto.folderId) ?? null : null };
+  });
 }
 
 export async function GET(req: Request) {
@@ -90,9 +97,9 @@ export async function GET(req: Request) {
     email: ctx.email,
     name: ctx.name,
     type: "backup_exported",
-    dedupeKey: `backup_exported:${Math.floor(Date.now() / 600_000)}`,
-    title: "An encrypted backup was created",
-    body: "An encrypted .ssevault backup of your vault was downloaded. If you did not do this, sign out unknown devices and change your Vault PIN.",
+    dedupeKey: `backup_exported_plain:${Math.floor(Date.now() / 600_000)}`,
+    title: "An unencrypted export was downloaded",
+    body: "A plain-text (unencrypted) export of your vault was downloaded. If you did not do this, sign out unknown devices and change your Vault PIN.",
   });
   void maybeSendExportAlert({
     userId: ctx.userId,
@@ -201,6 +208,15 @@ export async function POST(req: Request) {
   } catch {
     /* non-fatal */
   }
+  void notify({
+    userId: ctx.userId,
+    email: ctx.email,
+    name: ctx.name,
+    type: "backup_exported",
+    dedupeKey: `backup_exported_enc:${Math.floor(Date.now() / 600_000)}`,
+    title: "An encrypted backup was created",
+    body: "An encrypted .ssevault backup of your vault was downloaded. If you did not do this, sign out unknown devices and change your Vault PIN.",
+  });
   void maybeSendExportAlert({
     userId: ctx.userId,
     email: ctx.email,

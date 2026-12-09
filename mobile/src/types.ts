@@ -78,7 +78,19 @@ export interface VaultItem {
   totpSecret: string | null;
   securityCodes: SecurityCode[];
   customFields: CustomField[];
+  /** Null when the server withheld sensitive wallet fields (the app opts in to masking). */
   cardDetails: CardDetails | null;
+  /**
+   * Phase 3 fields. Optional because entries cached by older app versions
+   * (offline cache) do not have them.
+   */
+  walletKind?: "card" | "bank" | "identity" | "other" | null;
+  walletDetails?: Record<string, string> | null;
+  walletSummary?: { kind: "card" | "bank" | "identity" | "other"; title: string; subtitle: string; last4: string | null } | null;
+  walletMasked?: boolean;
+  tags?: string[];
+  folderId?: string | null;
+  noteFormat?: "plain" | "markdown";
   passwordHistory: PasswordHistoryItem[];
   notes: string | null;
   favorite: boolean;
@@ -91,6 +103,26 @@ export interface VaultItem {
   /** Set when archived: hidden from daily views but kept in the vault. */
   archivedAt?: string | null;
   updatedAt: string;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  color: string;
+  itemCount: number;
+}
+
+export interface ShareLink {
+  id: string;
+  itemId: string;
+  status: "active" | "expired" | "revoked" | "exhausted";
+  createdAt: string;
+  expiresAt: string;
+  maxViews: number;
+  viewCount: number;
+  viewsLeft: number;
+  hasPasscode: boolean;
+  lastAccessedAt: string | null;
 }
 
 export interface TrashedItem extends VaultItem {
@@ -166,6 +198,12 @@ export interface ItemInput {
   totpSecret?: string;
   customFields?: CustomField[];
   cardDetails?: CardDetails | null;
+  /** Wallet records: kind + full details (changing them needs PIN re-authentication). */
+  walletKind?: "card" | "bank" | "identity" | "other";
+  walletDetails?: Record<string, string>;
+  tags?: string[];
+  folderId?: string | null;
+  noteFormat?: "plain" | "markdown";
   notes?: string;
   favorite?: boolean;
   archived?: boolean;

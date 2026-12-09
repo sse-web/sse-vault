@@ -6,6 +6,5 @@
       "*": false
     }
   },
-  "crons": [{ "path": "/api/cron/breach-monitor", "schedule": "0 4 * * *" }],
   "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ':(exclude)mobile' ':(exclude).github'"
 }

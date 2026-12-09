@@ -65,5 +65,8 @@ export async function getVaultCollections() {
     vaultRateLimits: db.collection<Document>("vault_rate_limits"),
     vaultNotifications: db.collection<Document>("vault_notifications"),
     vaultBreachCache: db.collection<Document>("vault_breach_cache"),
+    vaultFolders: db.collection<Document>("vault_folders"),
+    vaultSecureShares: db.collection<Document>("vault_secure_shares"),
+    vaultShareEvents: db.collection<Document>("vault_share_events"),
   };
 }

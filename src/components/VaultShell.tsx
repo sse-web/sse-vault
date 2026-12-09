@@ -16,6 +16,7 @@ import {
   Lock,
   LogIn,
   Bell,
+  Link2,
   Monitor,
   LogOut,
   Moon,
@@ -338,6 +339,14 @@ export function VaultShell({ children }: { children: React.ReactNode }) {
                             >
                               <Bell className="h-3.5 w-3.5" />
                               Security Notifications
+                            </Link>
+                            <Link
+                              href="/vault/shares"
+                              onClick={() => setUserMenuOpen(false)}
+                              className="vault-text-secondary flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-amber-500/10"
+                            >
+                              <Link2 className="h-3.5 w-3.5" />
+                              Shared Links
                             </Link>
                             <button
                               type="button"

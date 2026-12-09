@@ -10,7 +10,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
-  CreditCard,
+  Folder,
   History,
   Layers,
   Share2,
@@ -37,6 +37,8 @@ import { useVault } from "@/components/VaultContext";
 import { SiteIcon } from "@/components/SiteIcon";
 import { TotpLiveWidget } from "@/components/TotpLiveWidget";
 import { ShareSecretModal } from "@/components/ShareSecretModal";
+import { WalletRecordBlock } from "@/components/WalletRecordBlock";
+import { MarkdownView } from "@/components/MarkdownView";
 import { evaluatePasswordStrength } from "@/lib/domain";
 import { extractSecurityCodesFromText } from "@/lib/parse-codes";
 import {
@@ -71,14 +73,16 @@ export function VaultEntryCard({
     showToast,
     copySensitiveText,
     archiveItems,
+    folders,
+    setTagFilter,
   } = useVault();
+  const folderName = item.folderId ? folders.find((f) => f.id === item.folderId)?.name ?? null : null;
   const quickTxtRef = useRef<HTMLInputElement | null>(null);
 
   const [showPassword, setShowPassword] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [revealedCf, setRevealedCf] = useState<Record<string, boolean>>({});
-  const [revealedCard, setRevealedCard] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [busyCodeId, setBusyCodeId] = useState<string | null>(null);
   const [uploadingTxt, setUploadingTxt] = useState(false);
@@ -265,6 +269,23 @@ export function VaultEntryCard({
               >
                 {categoryMeta.label}
               </span>
+              {folderName && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-zinc-500/15 px-2 py-0.5 text-[9px] font-bold text-zinc-400">
+                  <Folder className="h-2.5 w-2.5" />
+                  {folderName}
+                </span>
+              )}
+              {item.tags.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTagFilter(t)}
+                  title={`Show everything tagged #${t}`}
+                  className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold text-amber-500 hover:bg-amber-500/20"
+                >
+                  #{t}
+                </button>
+              ))}
               {item.hasPasskey && (
                 <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[9px] font-bold text-emerald-500">
                   <Fingerprint className="h-2.5 w-2.5" />
@@ -297,14 +318,17 @@ export function VaultEntryCard({
                 fill={item.favorite ? "currentColor" : "none"}
               />
             </button>
-            <button
-              type="button"
-              onClick={() => setShowShareModal(true)}
-              title="Share once (self-destructing link)"
-              className="vault-text-muted rounded-xl p-2 transition hover:bg-amber-500/10 hover:text-amber-500"
-            >
-              <Share2 className="h-4 w-4" />
-            </button>
+            {item.entryType !== "card" && (
+              <button
+                type="button"
+                onClick={() => setShowShareModal(true)}
+                title="Share securely (revocable, time-limited link)"
+                aria-label="Share securely"
+                className="vault-text-muted min-h-9 min-w-9 rounded-xl p-2 transition hover:bg-amber-500/10 hover:text-amber-500"
+              >
+                <Share2 className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openEditModal(item, lockedDomain || item.domainKey)}
@@ -791,61 +815,8 @@ export function VaultEntryCard({
           </Link>
         )}
 
-        {/* Payment Card Details Block */}
-        {item.entryType === "card" && item.cardDetails && (
-          <div className="vault-inset space-y-2.5 rounded-2xl p-3.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-500">
-                <CreditCard className="h-3.5 w-3.5" />
-                Payment Card
-              </span>
-              <button
-                type="button"
-                onClick={() => setRevealedCard((v) => !v)}
-                className="vault-text-muted inline-flex items-center gap-1 text-[10px] font-bold hover:text-amber-500"
-              >
-                {revealedCard ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                {revealedCard ? "Hide" : "Reveal"}
-              </button>
-            </div>
-            {item.cardDetails.cardholderName && (
-              <div className="vault-text-primary font-bold">{item.cardDetails.cardholderName}</div>
-            )}
-            {item.cardDetails.cardNumber && (
-              <div className="flex items-center justify-between gap-2">
-                <span className={`vault-text-primary font-mono text-sm font-extrabold tracking-wider ${privacyBlur ? "blur-sm select-none" : ""}`}>
-                  {revealedCard
-                    ? item.cardDetails.cardNumber
-                    : `•••• •••• •••• ${item.cardDetails.cardNumber.replace(/\s+/g, "").slice(-4)}`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyField("cardNum", item.cardDetails!.cardNumber, "Card number")}
-                  className="vault-text-muted rounded-lg p-1 hover:text-amber-500"
-                >
-                  {copiedField === "cardNum" ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-4 font-mono text-[11px]">
-              {item.cardDetails.expiry && (
-                <span className="vault-text-secondary">EXP: <strong>{item.cardDetails.expiry}</strong></span>
-              )}
-              {item.cardDetails.cvv && (
-                <button
-                  type="button"
-                  onClick={() => copyField("cvv", item.cardDetails!.cvv, "CVV")}
-                  className="vault-text-secondary hover:text-amber-500"
-                >
-                  CVV: <strong>{revealedCard && !privacyBlur ? item.cardDetails.cvv : "•••"}</strong>
-                </button>
-              )}
-              {item.cardDetails.billingZip && (
-                <span className="vault-text-muted">ZIP: {item.cardDetails.billingZip}</span>
-              )}
-            </div>
-          </div>
-        )}
+        {/* Wallet record: masked by default, PIN-gated reveal */}
+        {item.entryType === "card" && <WalletRecordBlock item={item} />}
 
         {/* Custom Fields & Developer Secrets */}
         {item.customFields && item.customFields.length > 0 && (
@@ -938,13 +909,17 @@ export function VaultEntryCard({
                 Secure Note
               </div>
             )}
-            <p
-            className={`vault-inset vault-text-muted break-words rounded-xl px-3 py-2 text-[11px] ${
-              privacyBlur ? "blur-sm select-none" : ""
-            }`}
-          >
-            {item.notes}
-            </p>
+            <div
+              className={`vault-inset vault-text-muted break-words rounded-xl px-3 py-2 text-[11px] ${
+                privacyBlur ? "blur-sm select-none" : ""
+              }`}
+            >
+              {item.entryType === "note" && item.noteFormat === "markdown" ? (
+                <MarkdownView source={item.notes} />
+              ) : (
+                <p className="whitespace-pre-wrap">{item.notes}</p>
+              )}
+            </div>
           </div>
         )}
       </div>

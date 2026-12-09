@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 import { usePathname } from "next/navigation";
+import { ReauthDialog } from "@/components/ReauthDialog";
+import type { FolderDTO } from "@/lib/organize";
 import type {
   VaultAppGroupSummary,
   VaultCategory,
@@ -102,6 +104,20 @@ interface VaultContextValue {
   setSwipePrefs: (patch: Partial<SwipePrefs>) => void;
   archiveItems: (ids: string[], archived: boolean, label?: string) => Promise<boolean>;
   trashItems: (ids: string[], label?: string) => Promise<boolean>;
+  /** Folders (Phase 3) and the current list filters shared by sidebar + home. */
+  folders: FolderDTO[];
+  refreshFolders: () => Promise<void>;
+  folderFilter: string | "none" | null;
+  setFolderFilter: (v: string | "none" | null) => void;
+  tagFilter: string | null;
+  setTagFilter: (v: string | null) => void;
+  /** Distinct tags across active + archived entries with counts. */
+  tags: Array<{ tag: string; count: number }>;
+  /**
+   * Ask for the Vault PIN before a sensitive action. Resolves with a short-lived
+   * token (cached ~4.5 min), or null if the user cancels.
+   */
+  requestReauth: (reason: string) => Promise<string | null>;
 }
 
 export interface SwipePrefs {
@@ -300,6 +316,42 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     return promise;
   }, []);
 
+  // ---- Phase 3: folders, filters, re-authentication ------------------------
+  const [folders, setFolders] = useState<FolderDTO[]>([]);
+  const [folderFilter, setFolderFilter] = useState<string | "none" | null>(null);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const reauthCache = useRef<{ token: string; exp: number } | null>(null);
+  const [reauthPrompt, setReauthPrompt] = useState<{
+    reason: string;
+    resolve: (t: string | null) => void;
+  } | null>(null);
+
+  const refreshFolders = useCallback(async () => {
+    try {
+      const res = await fetch("/api/vault/folders", { credentials: "include", cache: "no-store" });
+      if (!res.ok) return;
+      const j = await res.json().catch(() => null);
+      if (Array.isArray(j?.folders)) setFolders(j.folders as FolderDTO[]);
+    } catch {
+      /* folders are optional UI sugar; the vault itself still works */
+    }
+  }, []);
+
+  const requestReauth = useCallback((reason: string) => {
+    const cached = reauthCache.current;
+    if (cached && cached.exp > Date.now()) return Promise.resolve(cached.token);
+    return new Promise<string | null>((resolve) => {
+      setReauthPrompt({
+        reason,
+        resolve: (t) => {
+          if (t) reauthCache.current = { token: t, exp: Date.now() + 4.5 * 60 * 1000 };
+          setReauthPrompt(null);
+          resolve(t);
+        },
+      });
+    });
+  }, []);
+
   const refreshVault = useCallback(async () => {
     setVaultLoading(true);
     setVaultError(null);
@@ -307,6 +359,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch("/api/vault", {
         cache: "no-store",
         credentials: "include",
+        // Opt in to masked wallet data: sensitive numbers are fetched on demand
+        // after PIN re-authentication instead of sitting in browser memory.
+        headers: { "x-vault-wallet-masked": "1" },
       });
       if (res.status === 401) {
         setAllItems([]);
@@ -449,6 +504,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       // ignore network error; lock UI anyway
     }
     setAllItems([]);
+    reauthCache.current = null;
     setSpotlightOpen(false);
     setModal({ open: false, editingItem: null, lockedDomain: null, presetOAuthParent: null });
     setImportExportModal({ open: false, tab: "import" });
@@ -464,10 +520,11 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authLoading && isVaultUnlocked) {
       refreshVault();
+      void refreshFolders();
     } else if (!authLoading && !isVaultUnlocked) {
       setAllItems([]);
     }
-  }, [authLoading, isVaultUnlocked, refreshVault]);
+  }, [authLoading, isVaultUnlocked, refreshVault, refreshFolders]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -737,6 +794,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       );
   }, [items]);
 
+  const tags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of allItems) for (const t of it.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return Array.from(counts, ([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [allItems]);
+
   return (
     <VaultContext.Provider
       value={{
@@ -787,9 +850,20 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setSwipePrefs,
         archiveItems,
         trashItems,
+        folders,
+        refreshFolders,
+        folderFilter,
+        setFolderFilter,
+        tagFilter,
+        setTagFilter,
+        tags,
+        requestReauth,
       }}
     >
       {children}
+      {reauthPrompt && (
+        <ReauthDialog reason={reauthPrompt.reason} onDone={reauthPrompt.resolve} />
+      )}
     </VaultContext.Provider>
   );
 }

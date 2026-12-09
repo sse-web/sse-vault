@@ -1,13 +1,17 @@
 /** Minimal in-memory stand-in for the Mongo collection methods the registry uses. */
+import { ObjectId } from "mongodb";
+
 type Doc = Record<string, any>;
 
 function toCmp(v: unknown): unknown {
-  return v instanceof Date ? v.getTime() : v;
+  if (v instanceof Date) return v.getTime();
+  if (v && typeof v === "object" && (v as object).constructor?.name === "ObjectId") return "oid:" + String(v);
+  return v;
 }
 function matches(doc: Doc, filter: Doc): boolean {
   return Object.entries(filter).every(([k, cond]) => {
     const val = doc[k];
-    if (cond && typeof cond === "object" && !(cond instanceof Date) && !Array.isArray(cond)) {
+    if (cond && typeof cond === "object" && !(cond instanceof Date) && !Array.isArray(cond) && (cond as object).constructor?.name !== "ObjectId") {
       return Object.entries(cond).every(([op, arg]) => {
         const a = toCmp(val) as any;
         const b = toCmp(arg) as any;
@@ -34,10 +38,13 @@ export function fakeCollection() {
     async createIndex() { return "ok"; },
     async insertOne(d: Doc) {
       if (d.sidHash && docs.some((x) => x.sidHash === d.sidHash)) throw new Error("dup");
+      if (d.nameKey && docs.some((x) => x.ownerUserId === d.ownerUserId && x.nameKey === d.nameKey)) {
+        throw Object.assign(new Error("dup"), { code: 11000 });
+      }
       if (d.dedupeKey && docs.some((x) => x.userId === d.userId && x.dedupeKey === d.dedupeKey)) {
         throw Object.assign(new Error("dup"), { code: 11000 });
       }
-      const doc = { _id: ++seq, ...d };
+      const doc = { _id: new ObjectId((++seq).toString(16).padStart(24, "0")), ...d };
       docs.push(doc);
       return { insertedId: doc._id };
     },
@@ -72,6 +79,16 @@ export function fakeCollection() {
       Object.assign(d as Doc, update.$set || {});
       for (const [k, v] of Object.entries(update.$inc || {})) (d as Doc)[k] = ((d as Doc)[k] || 0) + (v as number);
       return { matchedCount: 1, modifiedCount: 1 };
+    },
+    async deleteOne(filter: Doc) {
+      const i = docs.findIndex((x) => matches(x, filter));
+      if (i >= 0) docs.splice(i, 1);
+      return { deletedCount: i >= 0 ? 1 : 0 };
+    },
+    async deleteMany(filter: Doc) {
+      let n = 0;
+      for (let i = docs.length - 1; i >= 0; i--) if (matches(docs[i], filter)) { docs.splice(i, 1); n++; }
+      return { deletedCount: n };
     },
     async updateMany(filter: Doc, update: Doc) {
       let n = 0;

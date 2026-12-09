@@ -47,6 +47,17 @@ export interface VaultPasswordHistoryDTO {
   locked: boolean;
 }
 
+export type VaultWalletKind = "card" | "bank" | "identity" | "other";
+export type VaultNoteFormat = "plain" | "markdown";
+
+export interface VaultWalletSummaryDTO {
+  kind: VaultWalletKind;
+  /** Safe headline such as "Visa ending 4242". */
+  title: string;
+  subtitle: string;
+  last4: string | null;
+}
+
 export interface VaultItemDTO {
   id: string;
   entryType: VaultEntryType;
@@ -66,7 +77,18 @@ export interface VaultItemDTO {
   totpSecret: string | null;
   securityCodes: VaultSecurityCodeDTO[];
   customFields: VaultCustomFieldDTO[];
+  /** Null when the client asked for masked wallet data (see x-vault-wallet-masked). */
   cardDetails: VaultCardDetailsDTO | null;
+  /** Wallet records are entryType "card" + a kind. Null for non-wallet entries. */
+  walletKind: VaultWalletKind | null;
+  walletDetails: Record<string, string> | null;
+  walletSummary: VaultWalletSummaryDTO | null;
+  /** True when sensitive wallet fields were withheld; reveal them via POST /api/vault/{id}/reveal. */
+  walletMasked: boolean;
+  /** Organisation metadata (plaintext, like category): never put secrets in tags. */
+  tags: string[];
+  folderId: string | null;
+  noteFormat: VaultNoteFormat;
   passwordHistory: VaultPasswordHistoryDTO[];
   notes: string | null;
   favorite: boolean;

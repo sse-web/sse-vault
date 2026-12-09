@@ -3,6 +3,8 @@ import type {
   ActivityEvent,
   Category,
   DeviceSession,
+  Folder,
+  ShareLink,
   ItemInput,
   PinStatus,
   TrashedItem,
@@ -36,6 +38,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     Accept: "application/json",
     "x-sse-client": "native",
     "x-sse-app-version": APP_VERSION,
+    // Ask the server to withhold sensitive wallet fields until PIN re-authentication.
+    "x-vault-wallet-masked": "1",
     ...(init.body ? { "Content-Type": "application/json" } : {}),
     ...((init.headers as Record<string, string>) || {}),
   };
@@ -152,10 +156,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  createShare: (itemId: string, expiresMinutes: "10" | "60" | "1440") =>
-    request<{ ok: boolean; url: string; expiresAt: string }>("/api/vault/share", {
+  createShare: (
+    itemId: string,
+    expiresMinutes: string | number,
+    opts: { maxViews?: number; passcode?: string; fields?: string[] } = {}
+  ) =>
+    request<{ ok: boolean; url: string; expiresAt: string; maxViews?: number; hasPasscode?: boolean }>("/api/vault/share", {
       method: "POST",
-      body: JSON.stringify({ itemId, expiresMinutes }),
+      body: JSON.stringify({
+        itemId,
+        expiresMinutes,
+        ...(opts.maxViews ? { maxViews: opts.maxViews } : {}),
+        ...(opts.passcode ? { passcode: opts.passcode } : {}),
+        ...(opts.fields && opts.fields.length ? { fields: opts.fields } : {}),
+      }),
     }),
   logout: () => request("/api/auth/logout", { method: "POST" }).catch(() => null),
   devices: async () => {
@@ -187,6 +201,34 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ events: { [type]: { inApp, email } } }),
     }),
+  reauth: (pin: string) =>
+    request<{ reauthToken: string; expiresInSec: number }>("/api/vault/reauth", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
+  revealWallet: (id: string, reauthToken: string) =>
+    request<{ walletKind: "card" | "bank" | "identity" | "other"; walletDetails: Record<string, string> }>(
+      `/api/vault/${encodeURIComponent(id)}/reveal`,
+      { method: "POST", headers: { "x-vault-reauth": reauthToken }, body: "{}" }
+    ),
+  folders: async () => {
+    const r = await request<{ folders?: Folder[] }>("/api/vault/folders");
+    return Array.isArray(r?.folders) ? r.folders : [];
+  },
+  createFolder: (name: string, color?: string) =>
+    request<{ folder: Folder }>("/api/vault/folders", { method: "POST", body: JSON.stringify({ name, color }) }),
+  renameFolder: (id: string, name: string) =>
+    request<{ folder: Folder }>(`/api/vault/folders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  deleteFolder: (id: string) =>
+    request<{ ok: boolean; unfiledCount: number }>(`/api/vault/folders/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  moveToFolder: (ids: string[], folderId: string | null) =>
+    request<{ ok: boolean }>("/api/vault/bulk", { method: "POST", body: JSON.stringify({ action: "move", ids, folderId }) }),
+  shareLinks: async () => {
+    const r = await request<{ shares?: ShareLink[] }>("/api/vault/shares");
+    return Array.isArray(r?.shares) ? r.shares : [];
+  },
+  revokeShare: (id: string) =>
+    request<{ ok: boolean }>(`/api/vault/shares/${encodeURIComponent(id)}`, { method: "DELETE" }),
   verifyBackup: (encryptedBackup: string, passphrase: string) =>
     request<any>("/api/vault/backup/verify", {
       method: "POST",
@@ -206,9 +248,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  updateItem: (id: string, body: ItemInput) =>
+  updateItem: (id: string, body: ItemInput, reauthToken?: string) =>
     request<{ ok: boolean; item?: VaultItem }>(`/api/vault/${id}`, {
       method: "PATCH",
+      ...(reauthToken ? { headers: { "x-vault-reauth": reauthToken } } : {}),
       body: JSON.stringify(body),
     }),
   deleteItem: (id: string) => request(`/api/vault/${id}`, { method: "DELETE" }),

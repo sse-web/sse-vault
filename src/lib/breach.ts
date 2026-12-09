@@ -255,7 +255,7 @@ export async function runBreachCheckForUser(
     .find({ ownerUserId: userId, $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }] })
     .toArray();
   const entries: BreachEntryInput[] = docs
-    .map(serializeVaultDoc)
+    .map((d) => serializeVaultDoc(d))
     .filter((i) => i.entryType === "login" && i.authType === "password" && i.password)
     .map((i) => ({ id: i.id, password: i.password as string }));
 
