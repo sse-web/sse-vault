@@ -207,7 +207,7 @@ test("passcode: required, wrong attempts counted, lockout, correct passcode work
 test("audit entries hold only coarse hints and device labels", async () => {
   const r = await make();
   await accessShare(r.id, undefined, { ip: "203.0.113.55", userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/126.0 Safari/537.36" });
-  const view = events.docs.find((e) => e.type === "viewed")!;
+  const view = events.docs.find((e: { type: string; }) => e.type === "viewed")!;
   assert.equal(view.ipHint, "203.0.113.x");
   assert.equal(view.device, "Chrome on Windows");
   assert.ok(!JSON.stringify(events.docs).includes("203.0.113.55"));

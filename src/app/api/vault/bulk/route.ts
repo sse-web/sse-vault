@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Document, type UpdateFilter } from "mongodb";
 import { z } from "zod";
 import { requireUnlockedVaultSession } from "@/lib/vault-pin";
 import { getVaultCollections } from "@/lib/mongodb";
@@ -120,9 +120,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Enter at least one valid tag." }, { status: 400 });
     }
     if (parsed.data.action === "removeTags") {
+      // `vaultItems` is currently typed as Collection<Document>, so MongoDB's
+      // generic PullOperator cannot infer that `tags` is a string[] field.
+      // Keep the runtime update unchanged and narrow the cast to this update document.
+      const update = {
+        $pull: { tags: { $in: tags } },
+        $set: { updatedAt: new Date() },
+      } as unknown as UpdateFilter<Document>;
       const res = await vaultItems.updateMany(
         { _id: { $in: oids }, ownerUserId: ctx.userId },
-        { $pull: { tags: { $in: tags } }, $set: { updatedAt: new Date() } }
+        update
       );
       return NextResponse.json({ ok: true, updatedCount: res.modifiedCount });
     }

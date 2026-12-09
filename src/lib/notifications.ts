@@ -313,7 +313,7 @@ export async function listNotifications(
     .find(opts.unreadOnly ? { ...base, read: false } : base)
     .sort({ createdAt: -1 })
     .limit(limit)
-    .toArray()) as NotificationDoc[];
+    .toArray()) as unknown as NotificationDoc[];
   const unread = (await c.find({ ...base, read: false }).sort({ createdAt: -1 }).limit(100).toArray()).length;
   return {
     notifications: docs.map((d) => ({
