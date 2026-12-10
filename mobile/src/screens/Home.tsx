@@ -16,6 +16,7 @@ import { useAuth } from "../auth";
 import { usePrefs } from "../prefs";
 import { CATEGORIES, type Category, type Folder } from "../types";
 import { Banner, Chip, Empty, SiteIcon, StatBox } from "../ui";
+import { StateView } from "../StateView";
 import { UpdateNotice } from "../Update";
 import { SwipeableRow, UndoSnack, useUndoSnack } from "../Swipe";
 import { c, radius } from "../theme";
@@ -579,9 +580,14 @@ export default function Home({
       </ScrollView>
 
       {error ? (
-        <Text style={{ color: c.danger, textAlign: "center", padding: 8 }}>
-          {error}
-        </Text>
+        <Pressable
+          onPress={() => void refresh()}
+          accessibilityRole="button"
+          accessibilityLabel={`${error}. Double tap to try again.`}
+          style={{ padding: 10, minHeight: 44, justifyContent: "center" }}
+        >
+          <Text style={{ color: c.danger, textAlign: "center" }}>{error} · Tap to retry</Text>
+        </Pressable>
       ) : null}
     </View>
   );
@@ -631,7 +637,11 @@ export default function Home({
           />
         }
         ListEmptyComponent={
-          loading ? null : (
+          loading && items.length === 0 ? (
+            <StateView kind="loading" title="Loading your vault…" body="Decrypting your logins on the server and syncing this device." />
+          ) : error && items.length === 0 ? (
+            <StateView kind="error" title="Couldn’t load your vault" body={error} actionLabel="Try again" onAction={() => void refresh()} />
+          ) : (
             <Empty
               icon="shield-checkmark-outline"
               title={

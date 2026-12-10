@@ -595,3 +595,34 @@ html[data-neutral="glass"] .vault-float-nav {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- Phase 4: mobile web polish (additive; desktop layout unchanged) ---- */
+@media (pointer: coarse) {
+  /* 44px minimum touch targets for buttons and links that are normally compact on desktop. */
+  button,
+  [role="button"],
+  select {
+    min-height: 44px;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 20px;
+    min-height: 20px;
+  }
+}
+@media (max-width: 639px) {
+  /* iOS Safari zooms into inputs below 16px: keep forms stable on phones. */
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+  /* Respect the iPhone home indicator / Android gesture bar. */
+  body {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+:focus-visible {
+  outline: 2px solid var(--accent, #f59e0b);
+  outline-offset: 2px;
+}

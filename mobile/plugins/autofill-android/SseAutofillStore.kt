@@ -56,62 +56,7 @@ object SseAutofillStore {
     private const val PREFS_NAME = "sse_autofill_prefs"
     private const val KEY_SYNC_ENABLED = "sync_enabled"
     private const val KEY_REQUIRE_AUTH = "require_auth"
-
-    private val BROWSER_PACKAGES = setOf(
-        "com.android.chrome",
-        "com.chrome.beta",
-        "com.chrome.dev",
-        "com.chrome.canary",
-        "org.mozilla.firefox",
-        "org.mozilla.firefox_beta",
-        "org.mozilla.fenix",
-        "org.mozilla.focus",
-        "com.brave.browser",
-        "com.microsoft.emmx",
-        "com.opera.browser",
-        "com.opera.mini.native",
-        "com.opera.gx",
-        "com.sec.android.app.sbrowser",
-        "com.duckduckgo.mobile.android",
-        "com.vivaldi.browser",
-        "com.kiwibrowser.browser",
-        "com.ecosia.android"
-    )
-
-    private val PACKAGE_DOMAIN_MAP = mapOf(
-        "com.github.android" to "github.com",
-        "com.discord" to "discord.com",
-        "com.instagram.android" to "instagram.com",
-        "com.twitter.android" to "x.com",
-        "com.reddit.frontpage" to "reddit.com",
-        "com.facebook.katana" to "facebook.com",
-        "com.facebook.orca" to "facebook.com",
-        "com.whatsapp" to "whatsapp.com",
-        "org.telegram.messenger" to "telegram.org",
-        "com.linkedin.android" to "linkedin.com",
-        "com.spotify.music" to "spotify.com",
-        "com.netflix.mediaclient" to "netflix.com",
-        "com.amazon.mShop.android.shopping" to "amazon.com",
-        "in.amazon.mShop.android.shopping" to "amazon.in",
-        "com.paypal.android.p2pmobile" to "paypal.com",
-        "com.valvesoftware.android.steam.community" to "steampowered.com",
-        "tv.twitch.android.app" to "twitch.tv",
-        "com.openai.chatgpt" to "chatgpt.com",
-        "com.anthropic.claude" to "claude.ai",
-        "com.notion.id" to "notion.so",
-        "com.figma.mirror" to "figma.com",
-        "com.microsoft.office.outlook" to "microsoft.com",
-        "com.microsoft.teams" to "microsoft.com",
-        "com.google.android.gm" to "google.com",
-        "com.google.android.youtube" to "youtube.com",
-        "com.mojang.minecraftpe" to "minecraft.net",
-        "com.plarium.mechlegion" to "plarium.com"
-    )
-
-    private val GENERIC_PKG_SEGMENTS = setOf(
-        "com", "org", "net", "io", "in", "co", "app", "android", "mobile",
-        "client", "official", "free", "pro", "lite", "beta", "dev", "www"
-    )
+    private const val LINKS_FILE = "sse_autofill_links.enc"
 
     fun isSyncEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -190,6 +135,9 @@ object SseAutofillStore {
         }
         val arr = JSONArray(jsonArrayString)
         writeEncrypted(context, INDEX_FILE, arr.toString())
+        val ids = HashSet<String>()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("id")?.let { ids.add(it) }
+        pruneLinks(context, ids)
         return arr.length()
     }
 
@@ -224,6 +172,7 @@ object SseAutofillStore {
     fun clearEntries(context: Context) {
         try {
             File(context.filesDir, INDEX_FILE).delete()
+            File(context.filesDir, LINKS_FILE).delete()
         } catch (_: Exception) {
         }
     }
@@ -270,75 +219,86 @@ object SseAutofillStore {
         }
     }
 
-    fun normalizeRootDomain(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        var host = raw.trim().lowercase()
-        host = host.removePrefix("https://").removePrefix("http://")
-        host = host.substringBefore("/").substringBefore(":").removePrefix("www.")
-        val parts = host.split(".").filter { it.isNotBlank() }
-        if (parts.size <= 2) return parts.joinToString(".")
-        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
-        val multiPartTlds = setOf(
-            "co.in", "org.in", "co.uk", "org.uk", "com.au", "com.br", "co.jp", "vercel.app",
-            "netlify.app", "onrender.com", "pages.dev", "web.app", "herokuapp.com"
-        )
-        return if (multiPartTlds.contains(lastTwo) && parts.size >= 3) {
-            "${parts[parts.size - 3]}.$lastTwo"
-        } else {
-            lastTwo
+    // ---- Phase 4: matching (see SseAutofillMatcher; rules come from assets/sse_autofill_rules.json) ----
+
+    @Volatile private var cachedRules: AutofillRules? = null
+
+    fun rules(context: Context): AutofillRules {
+        cachedRules?.let { return it }
+        val text = context.assets.open("sse_autofill_rules.json").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        val parsed = AutofillRules.fromJson(text)
+        cachedRules = parsed
+        return parsed
+    }
+
+    fun isBrowserPackage(context: Context, pkg: String?): Boolean =
+        pkg != null && rules(context).browserPackages.contains(pkg.lowercase().trim())
+
+    /** App <-> entry links the user created by choosing an entry for an app. Survive re-syncs (pruned to existing ids). */
+    fun loadLinks(context: Context): Map<String, List<String>> {
+        val raw = readEncrypted(context, LINKS_FILE) ?: return emptyMap()
+        return try {
+            val o = JSONObject(raw)
+            val out = HashMap<String, List<String>>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val arr = o.optJSONArray(id) ?: continue
+                out[id] = (0 until arr.length()).map { arr.getString(it) }
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
         }
     }
 
+    fun addLink(context: Context, entryId: String, packageName: String) {
+        if (entryId.isBlank() || packageName.isBlank()) return
+        if (isBrowserPackage(context, packageName)) return // a browser is not an app for one site
+        val links = HashMap(loadLinks(context))
+        val list = (links[entryId] ?: emptyList()).toMutableList()
+        if (list.none { it.equals(packageName, ignoreCase = true) }) list.add(packageName.lowercase())
+        links[entryId] = list
+        writeLinks(context, links)
+    }
+
+    private fun writeLinks(context: Context, links: Map<String, List<String>>) {
+        val o = JSONObject()
+        for ((id, pkgs) in links) o.put(id, JSONArray(pkgs))
+        writeEncrypted(context, LINKS_FILE, o.toString())
+    }
+
+    private fun pruneLinks(context: Context, validIds: Set<String>) {
+        val links = loadLinks(context)
+        val kept = links.filterKeys { validIds.contains(it) }
+        if (kept.size != links.size) writeLinks(context, kept)
+    }
+
+    fun toMatchEntries(context: Context, entries: List<AutofillEntry>): List<MatchEntry> {
+        val links = loadLinks(context)
+        return entries.map { MatchEntry(it.id, it.domainKey, it.appName, links[it.id] ?: emptyList()) }
+    }
+
+    data class Matches(val exact: List<AutofillEntry>, val possible: List<AutofillEntry>, val insecure: Boolean)
+
     fun findMatches(
+        context: Context,
         entries: List<AutofillEntry>,
         webDomain: String?,
+        webScheme: String?,
         packageName: String?
-    ): List<AutofillEntry> {
-        if (entries.isEmpty()) return emptyList()
-        val targetDomain = normalizeRootDomain(webDomain)
-        val pkg = (packageName ?: "").lowercase().trim()
-        val isBrowser = BROWSER_PACKAGES.contains(pkg)
-
-        // 1. Direct website domain match (Chrome, Firefox, Brave, WebViews)
-        if (targetDomain.isNotBlank()) {
-            val exact = entries.filter { e ->
-                val eDom = normalizeRootDomain(e.domainKey)
-                eDom.isNotBlank() && (
-                    eDom == targetDomain ||
-                    e.domainKey == webDomain?.lowercase()?.trim() ||
-                    targetDomain.endsWith(".$eDom")
-                )
-            }
-            if (exact.isNotEmpty()) return exact
-        }
-
-        // 2. Native Android app package matching (skip browser packages)
-        if (pkg.isNotBlank() && !isBrowser) {
-            val mappedDomain = PACKAGE_DOMAIN_MAP[pkg]
-            if (mappedDomain != null) {
-                val mappedMatches = entries.filter {
-                    normalizeRootDomain(it.domainKey) == normalizeRootDomain(mappedDomain)
-                }
-                if (mappedMatches.isNotEmpty()) return mappedMatches
-            }
-
-            val tokens = pkg.split(".")
-                .map { it.trim() }
-                .filter { it.length >= 3 && !GENERIC_PKG_SEGMENTS.contains(it) }
-
-            if (tokens.isNotEmpty()) {
-                val pkgMatches = entries.filter { e ->
-                    val domBase = normalizeRootDomain(e.domainKey).substringBefore(".")
-                    val appNorm = e.appName.lowercase().replace(Regex("[^a-z0-9]"), "")
-                    tokens.any { tok ->
-                        (domBase.length >= 3 && (domBase == tok || tok.contains(domBase) || domBase.contains(tok))) ||
-                        (appNorm.length >= 3 && (appNorm == tok || tok.contains(appNorm)))
-                    }
-                }
-                if (pkgMatches.isNotEmpty()) return pkgMatches
-            }
-        }
-
-        return emptyList()
+    ): Matches {
+        if (entries.isEmpty()) return Matches(emptyList(), emptyList(), false)
+        val r = SseAutofillMatcher.match(
+            toMatchEntries(context, entries),
+            MatchRequest(webDomain, webScheme, packageName),
+            rules(context)
+        )
+        val byId = entries.associateBy { it.id }
+        return Matches(
+            r.exact.mapNotNull { byId[it] },
+            r.possible.mapNotNull { byId[it] },
+            r.insecure
+        )
     }
 }

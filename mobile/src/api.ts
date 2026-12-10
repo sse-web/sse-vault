@@ -243,16 +243,18 @@ export const api = {
     const res = await request<{ items?: VaultItem[] }>("/api/vault");
     return Array.isArray(res?.items) ? res.items : [];
   },
-  createItem: (body: ItemInput) =>
-    request<{ ok: boolean; item?: VaultItem; addedToExistingGroup?: boolean }>("/api/vault", {
+  /** `clientRequestId` makes the create idempotent: a retry returns the existing entry (never a duplicate). */
+  createItem: (body: ItemInput, clientRequestId?: string) =>
+    request<{ ok: boolean; item?: VaultItem; addedToExistingGroup?: boolean; deduplicated?: boolean }>("/api/vault", {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify(clientRequestId ? { ...body, clientRequestId } : body),
     }),
-  updateItem: (id: string, body: ItemInput, reauthToken?: string) =>
+  /** `baseUpdatedAt` enables conflict detection: a stale edit gets 409 SYNC_CONFLICT instead of overwriting. */
+  updateItem: (id: string, body: ItemInput, reauthToken?: string, baseUpdatedAt?: string | null) =>
     request<{ ok: boolean; item?: VaultItem }>(`/api/vault/${id}`, {
       method: "PATCH",
       ...(reauthToken ? { headers: { "x-vault-reauth": reauthToken } } : {}),
-      body: JSON.stringify(body),
+      body: JSON.stringify(baseUpdatedAt ? { ...body, baseUpdatedAt } : body),
     }),
   deleteItem: (id: string) => request(`/api/vault/${id}`, { method: "DELETE" }),
   toggleCode: (id: string, codeId: string, used: boolean) =>

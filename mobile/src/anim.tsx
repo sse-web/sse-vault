@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Animated, Easing } from "react-native";
+import { useReduceMotion } from "./responsive";
 
 /**
  * Plays an enter animation when mounted. Give it a changing `key` to replay it
@@ -15,15 +16,20 @@ export function Enter({
   dir?: -1 | 0 | 1;
   distance?: number;
 }) {
-  const p = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReduceMotion();
+  const p = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
   useEffect(() => {
+    if (reduceMotion) {
+      p.setValue(1); // no sliding/zooming for people who turned animations off
+      return;
+    }
     Animated.timing(p, {
       toValue: 1,
       duration: 260,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
-  }, [p]);
+  }, [p, reduceMotion]);
   return (
     <Animated.View
       style={{

@@ -8,6 +8,7 @@ const {
 } = require("expo/config-plugins");
 
 const KOTLIN_FILES = [
+  "SseAutofillMatcher.kt",
   "SseAutofillStore.kt",
   "SseAutofillService.kt",
   "SseAutofillAuthActivity.kt",
@@ -52,6 +53,20 @@ function withAutofillFiles(config) {
         path.join(srcDir, "sse_autofill_item.xml"),
         path.join(layoutTargetDir, "sse_autofill_item.xml")
       );
+
+      // Phase 4: shared matching rules (runtime asset) + the JVM unit test and its resources.
+      const sharedDir = path.join(projectRoot, "plugins", "autofill-shared");
+      const assetsDir = path.join(androidRoot, "app", "src", "main", "assets");
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.copyFileSync(path.join(sharedDir, "autofill-rules.json"), path.join(assetsDir, "sse_autofill_rules.json"));
+
+      const testJavaDir = path.join(androidRoot, "app", "src", "test", "java", "com", "sse", "vault", "autofill");
+      const testResDir = path.join(androidRoot, "app", "src", "test", "resources");
+      fs.mkdirSync(testJavaDir, { recursive: true });
+      fs.mkdirSync(testResDir, { recursive: true });
+      fs.copyFileSync(path.join(srcDir, "test", "SseAutofillMatcherTest.kt"), path.join(testJavaDir, "SseAutofillMatcherTest.kt"));
+      fs.copyFileSync(path.join(sharedDir, "autofill-rules.json"), path.join(testResDir, "autofill-rules.json"));
+      fs.copyFileSync(path.join(sharedDir, "match-fixtures.json"), path.join(testResDir, "match-fixtures.json"));
 
       return modConfig;
     },
@@ -126,6 +141,13 @@ function withAutofillGradle(config) {
       contents = contents.replace(
         /dependencies\s*\{/,
         'dependencies {\n    implementation("androidx.biometric:biometric:1.1.0")'
+      );
+    }
+    // Phase 4: JVM unit tests for the matcher (android.jar stubs org.json, so use the real one in tests).
+    if (!contents.includes("org.json:json")) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        'dependencies {\n    testImplementation("junit:junit:4.13.2")\n    testImplementation("org.json:json:20231013")'
       );
     }
     modConfig.modResults.contents = contents;

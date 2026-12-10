@@ -3,10 +3,12 @@ import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import aesjs from "aes-js";
 import { hmacSha256, sha256 } from "./totp";
-import type { ItemInput, PinStatus, VaultItem, VaultUser } from "./types";
+import type { PinStatus, VaultItem, VaultUser } from "./types";
+import { enqueueOp, normalizeOp, type SyncConflict, type SyncOp } from "./lib/sync-engine";
 
 const FILE = `${FileSystem.documentDirectory}vault-cache.json`;
 const QUEUE_FILE = `${FileSystem.documentDirectory}vault-queue.json`;
+const CONFLICT_FILE = `${FileSystem.documentDirectory}vault-conflicts.json`;
 const K_KEY = "sse_cache_key";
 const K_VER = "sse_pin_verifier";
 const K_FAILS = "sse_offline_fails";
@@ -21,11 +23,8 @@ export interface OfflineSnapshot {
   items: VaultItem[];
 }
 
-export type OfflineQueuedOp =
-  | { id: string; kind: "create"; tempId: string; body: ItemInput; queuedAt: number }
-  | { id: string; kind: "update"; itemId: string; body: ItemInput; queuedAt: number }
-  | { id: string; kind: "toggleCode"; itemId: string; codeId: string; used: boolean; queuedAt: number }
-  | { id: string; kind: "delete"; itemId: string; queuedAt: number };
+/** Queue entries (Phase 4 adds attempts, backoff, idempotency and base versions; old entries are upgraded on read). */
+export type OfflineQueuedOp = SyncOp;
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h: string) => Uint8Array.from((h.match(/.{2}/g) || []).map((x) => parseInt(x, 16)));
@@ -109,7 +108,19 @@ export async function loadOffline(): Promise<OfflineSnapshot | null> {
 }
 
 export async function loadOfflineQueue(): Promise<OfflineQueuedOp[]> {
-  return (await readAndDecrypt<OfflineQueuedOp[]>(QUEUE_FILE)) ?? [];
+  return ((await readAndDecrypt<OfflineQueuedOp[]>(QUEUE_FILE)) ?? []).map(normalizeOp);
+}
+
+export async function loadConflicts(): Promise<SyncConflict[]> {
+  return (await readAndDecrypt<SyncConflict[]>(CONFLICT_FILE)) ?? [];
+}
+
+export async function saveConflicts(list: SyncConflict[]) {
+  if (list.length === 0) {
+    await FileSystem.deleteAsync(CONFLICT_FILE, { idempotent: true }).catch(() => {});
+    return;
+  }
+  await encryptAndWrite(CONFLICT_FILE, list);
 }
 
 export async function saveOfflineQueue(ops: OfflineQueuedOp[]) {
@@ -122,7 +133,7 @@ export async function saveOfflineQueue(ops: OfflineQueuedOp[]) {
 
 export async function enqueueOfflineOp(op: OfflineQueuedOp): Promise<OfflineQueuedOp[]> {
   const prev = await loadOfflineQueue();
-  const next = [...prev, op];
+  const next = enqueueOp(prev, op); // merges edits of the same entry, cancels create+delete
   await saveOfflineQueue(next);
   return next;
 }
@@ -154,6 +165,7 @@ export async function verifyOfflinePin(pin: string): Promise<"ok" | "bad" | "wip
 export async function clearOffline() {
   await FileSystem.deleteAsync(FILE, { idempotent: true }).catch(() => {});
   await FileSystem.deleteAsync(QUEUE_FILE, { idempotent: true }).catch(() => {});
+  await FileSystem.deleteAsync(CONFLICT_FILE, { idempotent: true }).catch(() => {});
   await SecureStore.deleteItemAsync(K_VER).catch(() => {});
   await SecureStore.deleteItemAsync(K_KEY).catch(() => {});
   await SecureStore.deleteItemAsync(K_FAILS).catch(() => {});

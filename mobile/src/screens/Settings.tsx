@@ -18,7 +18,7 @@ import { useVault } from "../vault";
 import { usePrefs } from "../prefs";
 import { c } from "../theme";
 import { clearOffline, isOfflineEnabled, setOfflineEnabled } from "../offline";
-import { getAutofillStatus, openAndroidAutofillSettings, setAutofillPrefs, syncVaultToAutofill, type AutofillStatus } from "../autofill";
+import { getAutofillStatus, openAutofillSettings, setAutofillPrefs, syncVaultToAutofill, type AutofillStatus } from "../autofill";
 import { currentVersion } from "../updates";
 import { WhatsNewModal } from "../WhatsNew";
 import { LATEST_VERSION } from "../changelog.generated";
@@ -50,7 +50,7 @@ const AUTO_LOCK: { m: number; label: string }[] = [
   { m: 0, label: "Only when closed" },
 ];
 
-export default function Settings({ onImport, onTrash, onArchive, onDevices, onNotifications, onFolders, onShares }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void; onNotifications: () => void; onFolders: () => void; onShares: () => void }) {
+export default function Settings({ onImport, onTrash, onArchive, onDevices, onNotifications, onFolders, onShares, onSync }: { onImport: () => void; onTrash: () => void; onArchive: () => void; onDevices: () => void; onNotifications: () => void; onFolders: () => void; onShares: () => void; onSync: () => void }) {
   const {
     user,
     pinStatus,
@@ -93,9 +93,11 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
   const [ans2, setAns2] = useState("");
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [autofill, setAutofill] = useState<AutofillStatus>({
+    platform: null,
+    canDisableAuth: true,
     supported: false,
     enabled: false,
-    syncEnabled: true,
+    syncEnabled: false,
     requireAuth: true,
     syncedCount: 0,
   });
@@ -266,22 +268,26 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
           onReset={resetTheme}
         />
 
-        <SectionTitle>Android Autofill</SectionTitle>
+        <SectionTitle>{autofill.platform === "ios" ? "iOS AutoFill" : "Autofill"}</SectionTitle>
         <Card style={{ padding: 0 }}>
           <SettingsRow
             icon="sparkles-outline"
-            title="Android System Autofill"
+            title={autofill.platform === "ios" ? "Passwords AutoFill" : "Android System Autofill"}
             subtitle={
               !autofill.supported
-                ? "Requires Android 8.0+ native build"
+                ? autofill.platform === "ios"
+                  ? "Needs the native iOS build (not available in Expo Go)"
+                  : "Requires a native Android 8.0+ build"
                 : autofill.enabled
-                  ? `Active · ${autofill.syncedCount} login(s) ready in Chrome & apps`
-                  : "Tap to select SSE Vault as your Android autofill provider"
+                  ? `Active · ${autofill.syncedCount} login(s) ready in Safari & apps`
+                  : autofill.platform === "ios"
+                    ? "Settings → General → AutoFill & Passwords → turn on SSE Vault"
+                    : "Tap to select SSE Vault as your Android autofill provider"
             }
             onPress={
               autofill.supported
                 ? async () => {
-                    await openAndroidAutofillSettings();
+                    await openAutofillSettings();
                   }
                 : undefined
             }
@@ -290,52 +296,57 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
             <>
               <SettingsRow
                 icon="sync-outline"
-                title="Sync logins to Autofill"
-                subtitle="Encrypts logins with Android KeyStore for instant autofill"
+                title="Sync logins to AutoFill"
+                subtitle={
+                  autofill.platform === "ios"
+                    ? "Stored in the iOS Keychain on this device only (not iCloud, not backups)"
+                    : "Encrypts logins with Android KeyStore for instant autofill"
+                }
                 right={
                   <Switch
                     value={autofill.syncEnabled}
                     trackColor={{ true: c.accent, false: c.border }}
                     thumbColor="#fff"
+                    accessibilityLabel="Sync logins to AutoFill"
                     onValueChange={async (on) => {
                       await setAutofillPrefs(on, autofill.requireAuth);
                       if (on) await syncVaultToAutofill(items);
                       await refreshAutofillStatus();
-                      toast.show(
-                        on ? "Logins synced to Android Autofill" : "Autofill data cleared"
-                      );
+                      toast.show(on ? "Logins synced to AutoFill" : "AutoFill data cleared");
                     }}
                   />
                 }
+                last={!autofill.canDisableAuth}
               />
-              <SettingsRow
-                icon="finger-print-outline"
-                title="Require Biometrics before filling"
-                subtitle="Prompt fingerprint / screen lock before filling passwords"
-                right={
-                  <Switch
-                    value={autofill.requireAuth}
-                    trackColor={{ true: c.accent, false: c.border }}
-                    thumbColor="#fff"
-                    onValueChange={async (on) => {
-                      await setAutofillPrefs(autofill.syncEnabled, on);
-                      await refreshAutofillStatus();
-                      toast.show(
-                        on
-                          ? "Biometric lock required for Autofill"
-                          : "Direct 1-tap Autofill enabled"
-                      );
-                    }}
-                  />
-                }
-                last
-              />
+              {autofill.canDisableAuth ? (
+                <SettingsRow
+                  icon="finger-print-outline"
+                  title="Require Biometrics before filling"
+                  subtitle="Prompt fingerprint / screen lock before filling passwords"
+                  right={
+                    <Switch
+                      value={autofill.requireAuth}
+                      trackColor={{ true: c.accent, false: c.border }}
+                      thumbColor="#fff"
+                      accessibilityLabel="Require biometrics before filling"
+                      onValueChange={async (on) => {
+                        await setAutofillPrefs(autofill.syncEnabled, on);
+                        await refreshAutofillStatus();
+                        toast.show(on ? "Biometric lock required for Autofill" : "Direct 1-tap Autofill enabled");
+                      }}
+                    />
+                  }
+                  last
+                />
+              ) : null}
             </>
           )}
         </Card>
         {autofill.supported && (
           <Text style={{ color: c.faint, fontSize: 11, marginTop: 6, lineHeight: 16 }}>
-            Chrome tip: Open Chrome → Settings → Autofill services → choose &ldquo;Autofill using another service&rdquo; for native website autofill.
+            {autofill.platform === "ios"
+              ? "Face ID, Touch ID or your passcode is always required before a password is filled. If you haven’t opened SSE Vault for 14 days, AutoFill asks you to open it first. iOS doesn’t tell AutoFill which app is asking, so for apps you pick the login from the list."
+              : "Chrome tip: Open Chrome → Settings → Autofill services → choose “Autofill using another service” for native website autofill. Choosing a login for an app once lets you remember it for that app."}
           </Text>
         )}
 
@@ -558,6 +569,12 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
             title="Security notifications"
             subtitle="New sign-ins, signed-out devices, PIN changes, breaches"
             onPress={offline ? undefined : onNotifications}
+          />
+          <SettingsRow
+            icon="sync-outline"
+            title="Sync status"
+            subtitle="Pending changes, conflicts and last sync"
+            onPress={onSync}
           />
           <SettingsRow
             icon="phone-portrait-outline"

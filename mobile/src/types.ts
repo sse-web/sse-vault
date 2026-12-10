@@ -209,4 +209,8 @@ export interface ItemInput {
   archived?: boolean;
   securityCodesMode?: "keep" | "append" | "replace";
   securityCodes?: string[];
+  /** Phase 4: updatedAt this edit was based on (server answers 409 SYNC_CONFLICT if the entry moved on). */
+  baseUpdatedAt?: string;
+  /** Phase 4: idempotency token for creates, so a retried request cannot duplicate the entry. */
+  clientRequestId?: string;
 }

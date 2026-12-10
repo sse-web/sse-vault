@@ -144,8 +144,12 @@ export function Button({
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(disabled), busy: Boolean(loading) }}
       style={({ pressed }) => [
         s.btn,
+        { minHeight: 44 },
         { backgroundColor: bg, opacity: disabled ? 0.5 : pressed ? 0.85 : 1 },
         variant !== "primary" && {
           borderWidth: 1,
@@ -159,7 +163,7 @@ export function Button({
       ) : (
         <>
           {icon && <Ionicons name={icon} size={17} color={fg} />}
-          <Text style={[s.btnText, { color: fg }]}>{title}</Text>
+          <Text style={[s.btnText, { color: fg }]} maxFontSizeMultiplier={1.5}>{title}</Text>
         </>
       )}
     </Pressable>
@@ -183,7 +187,8 @@ export function IconButton({
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={10}
+      hitSlop={12}
+      accessibilityRole="button"
       accessibilityLabel={label}
       style={({ pressed }) => [s.iconBtn, pressed && { backgroundColor: c.card2 }]}
     >
@@ -288,8 +293,13 @@ export function Chip({
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: Boolean(active) }}
+      hitSlop={{ top: 6, bottom: 6 }}
       style={[
         s.chip,
+        { minHeight: 36, justifyContent: "center" },
         active && {
           backgroundColor: color ? color + "26" : c.accentSoft,
           borderColor: activeCol,
@@ -413,7 +423,7 @@ export function SiteIcon({
 export function Toast({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <View pointerEvents="none" style={S().toast}>
+    <View pointerEvents="none" accessible accessibilityLiveRegion="polite" accessibilityLabel={message} style={S().toast}>
       <Ionicons name="checkmark-circle" size={16} color={c.ok} />
       <Text style={{ color: c.text, fontWeight: "700", fontSize: 13 }}>
         {message}
@@ -455,7 +465,7 @@ export function Empty({
   body?: string;
 }) {
   return (
-    <View style={{ alignItems: "center", padding: 36 }}>
+    <View accessible accessibilityRole="summary" accessibilityLabel={[title, body].filter(Boolean).join(". ")} style={{ alignItems: "center", padding: 36 }}>
       <Ionicons name={icon} size={44} color={c.faint} />
       <Text
         style={{
@@ -524,7 +534,11 @@ export function SettingsRow({
     <Pressable
       disabled={!onPress}
       onPress={onPress}
+      accessibilityRole={onPress ? "button" : undefined}
+      accessibilityLabel={onPress ? [title, subtitle].filter(Boolean).join(". ") : undefined}
+      accessibilityState={{ disabled: !onPress && !right }}
       style={({ pressed }) => ({
+        minHeight: 56,
         flexDirection: "row",
         alignItems: "center",
         padding: 14,
@@ -610,7 +624,10 @@ export function Banner({
         {action ? (
           <Pressable
             onPress={onAction}
-            style={{ marginTop: 8, alignSelf: "flex-start" }}
+            accessibilityRole="button"
+            accessibilityLabel={action}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={{ marginTop: 8, alignSelf: "flex-start", minHeight: 32, justifyContent: "center" }}
           >
             <Text style={{ color: tint, fontWeight: "800", fontSize: 13 }}>
               {action}
@@ -619,7 +636,9 @@ export function Banner({
         ) : null}
       </View>
       {onClose ? (
-        <Ionicons name="close" size={20} color={c.faint} onPress={onClose} />
+        <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={12}>
+          <Ionicons name="close" size={20} color={c.faint} />
+        </Pressable>
       ) : null}
     </View>
   );

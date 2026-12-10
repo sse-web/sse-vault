@@ -22,6 +22,7 @@ import { prepareOrganization, prepareWallet } from "@/lib/vault-fields";
 import { REAUTH_HEADER, reauthRequiredResponseBody, verifyReauthToken } from "@/lib/reauth";
 import { logVaultActivity } from "@/lib/activity";
 import { resolveOAuthProviderDomain } from "@/lib/oauth-links";
+import { SYNC_CONFLICT_CODE, checkBaseVersion } from "@/lib/sync";
 import type {
   StoredPasswordHistoryItem,
   StoredSecurityCode,
@@ -74,6 +75,8 @@ const updateItemSchema = z.object({
   notes: z.string().trim().max(5000).optional(),
   favorite: z.boolean().optional(),
   archived: z.boolean().optional(),
+  /** Phase 4: the updatedAt the client last saw. Enables conflict detection (409 SYNC_CONFLICT). */
+  baseUpdatedAt: z.string().trim().max(40).optional(),
   securityCodesMode: z.enum(["keep", "append", "replace"]).optional(),
   securityCodes: z.array(z.string().trim().min(1).max(128)).max(100).optional(),
 });
@@ -111,6 +114,23 @@ export async function PATCH(
   }
 
   const d = parsed.data;
+
+  // ---- Phase 4: optimistic concurrency ------------------------------------
+  const versionCheck = checkBaseVersion(existing.updatedAt, d.baseUpdatedAt);
+  if (versionCheck.kind === "invalid") {
+    return NextResponse.json({ error: "Invalid baseUpdatedAt.", code: "INVALID_BASE_VERSION" }, { status: 400, headers: NO_CACHE });
+  }
+  const conflictResponse = (current: typeof existing | null) =>
+    NextResponse.json(
+      {
+        error: "This entry was changed on another device. Review the latest version before saving.",
+        code: SYNC_CONFLICT_CODE,
+        item: current ? serializeVaultDoc(current, { maskWallet: wantsMaskedWallet(req) }) : null,
+      },
+      { status: 409, headers: NO_CACHE }
+    );
+  if (versionCheck.kind === "stale") return conflictResponse(existing);
+
   const activeHex = getActiveKeyHex();
   const storeHex = shouldStoreHexcodeInDb();
   const existingHex =
@@ -392,7 +412,15 @@ export async function PATCH(
     updates.hexcode = storeHex ? activeHex : null;
   }
 
-  await vaultItems.updateOne({ _id: oid, ownerUserId: ctx.userId }, { $set: updates });
+  // The expected updatedAt is part of the write filter, so a concurrent writer that got in
+  // between our read and this write makes it match nothing instead of being overwritten.
+  const writeFilter: Record<string, unknown> = { _id: oid, ownerUserId: ctx.userId };
+  if (versionCheck.kind === "fresh" && existing.updatedAt) writeFilter.updatedAt = existing.updatedAt;
+  const writeRes = await vaultItems.updateOne(writeFilter, { $set: updates });
+  if (versionCheck.kind === "fresh" && existing.updatedAt && writeRes.matchedCount === 0) {
+    const current = await vaultItems.findOne({ _id: oid, ownerUserId: ctx.userId });
+    return conflictResponse(current);
+  }
   const updated = await vaultItems.findOne({ _id: oid });
 
   if (walletTouched) await logVaultActivity(ctx.userId, "wallet_change", "Edited a wallet record (re-authenticated)");

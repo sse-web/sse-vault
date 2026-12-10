@@ -4,7 +4,7 @@
     "slug": "sse-vault",
     "scheme": "ssevault",
     "version": "2.6.2",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "icon": "./assets/icon.png",
     "backgroundColor": "#09090b",
@@ -29,7 +29,12 @@
     },
     "plugins": [
       "expo-secure-store",
-      "expo-local-authentication",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "SSE Vault uses Face ID to unlock your vault and to confirm it is you before filling a password."
+        }
+      ],
       [
         "expo-camera",
         {
@@ -43,11 +48,25 @@
         }
       ],
       "./plugins/withSseAutofill",
-      "./plugins/withSseUpdater"
+      "./plugins/withSseUpdater",
+      "@bacons/apple-targets"
     ],
     "runtimeVersion": "2.6.0",
     "updates": {
       "enabled": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.sse.vault",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "SSE Vault uses Face ID to unlock your vault and to confirm it is you before filling a password.",
+        "SSEKeychainGroup": "$(AppIdentifierPrefix)com.sse.vault.shared"
+      },
+      "entitlements": {
+        "keychain-access-groups": [
+          "$(AppIdentifierPrefix)com.sse.vault.shared"
+        ]
+      }
     }
   }
 }

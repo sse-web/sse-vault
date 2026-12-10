@@ -24,9 +24,12 @@ import com.sse.vault.R
 
 data class ParsedAutofillForm(
     val webDomain: String?,
+    val webScheme: String?,
     val packageName: String?,
     val usernameId: AutofillId?,
     val passwordId: AutofillId?,
+    /** A "new password" field (sign-up / change-password): never filled, only offered for saving. */
+    val newPasswordId: AutofillId?,
     val usernameValue: String,
     val passwordValue: String
 ) {
@@ -36,6 +39,8 @@ data class ParsedAutofillForm(
         if (passwordId != null) list.add(passwordId)
         return list.toTypedArray()
     }
+
+    val canFill: Boolean get() = usernameId != null || passwordId != null
 }
 
 @RequiresApi(Build.VERSION_CODES.O)
@@ -60,39 +65,50 @@ class SseAutofillService : AutofillService() {
                 callback.onSuccess(null)
                 return
             }
-            val ids = form.targetIds()
-            if (ids.isEmpty()) {
+            if (!form.canFill && form.newPasswordId == null) {
                 callback.onSuccess(null)
                 return
             }
-
             if (!SseAutofillStore.isSyncEnabled(this)) {
                 callback.onSuccess(null)
                 return
             }
 
             val allEntries = SseAutofillStore.loadEntries(this)
-            val matches = SseAutofillStore.findMatches(allEntries, form.webDomain, form.packageName)
+            val matches = SseAutofillStore.findMatches(this, allEntries, form.webDomain, form.webScheme, form.packageName)
+
+            // Plain-http pages never get credentials: an on-path attacker could read them.
+            if (matches.insecure) {
+                callback.onSuccess(null)
+                return
+            }
 
             val responseBuilder = FillResponse.Builder()
+            // Register SaveInfo so Android prompts "Save to SSE Vault?" on manual logins and sign-ups
+            val hasSave = addSaveInfo(responseBuilder, form)
 
-            // Register SaveInfo so Android prompts "Save to SSE Vault?" on manual logins
-            addSaveInfo(responseBuilder, form)
+            // Sign-up / change-password screens: offer to save, never fill.
+            if (!form.canFill) {
+                callback.onSuccess(if (hasSave) responseBuilder.build() else null)
+                return
+            }
 
             if (SseAutofillStore.isRequireAuth(this)) {
-                // Require biometric / device credential unlock before revealing secrets
+                // Nothing about the accounts (not even their names) is shown until the user authenticates.
                 val subtitle = when {
-                    matches.size == 1 -> "Unlock to fill ${matches[0].displayTitle()}"
-                    matches.size > 1 -> "Unlock to choose from ${matches.size} matching accounts"
-                    allEntries.isNotEmpty() -> "Unlock & search ${allEntries.size} SSE Vault accounts"
+                    matches.exact.size == 1 -> "Unlock to fill your saved login"
+                    matches.exact.size > 1 -> "Unlock to choose from ${matches.exact.size} matching accounts"
+                    allEntries.isNotEmpty() -> "Unlock & search your SSE Vault accounts"
                     else -> "Open SSE Vault to sync logins"
                 }
                 val presentation = buildRowPresentation(this, "SSE Vault", subtitle)
                 val authIntent = Intent(this, SseAutofillAuthActivity::class.java).apply {
                     putExtra(SseAutofillAuthActivity.EXTRA_WEB_DOMAIN, form.webDomain ?: "")
+                    putExtra(SseAutofillAuthActivity.EXTRA_WEB_SCHEME, form.webScheme ?: "")
                     putExtra(SseAutofillAuthActivity.EXTRA_PACKAGE_NAME, form.packageName ?: "")
                     putExtra(SseAutofillAuthActivity.EXTRA_USERNAME_ID, form.usernameId)
                     putExtra(SseAutofillAuthActivity.EXTRA_PASSWORD_ID, form.passwordId)
+                    putExtra(SseAutofillAuthActivity.EXTRA_FOR_RESPONSE, true)
                 }
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
@@ -107,14 +123,14 @@ class SseAutofillService : AutofillService() {
                 ).intentSender
 
                 @Suppress("DEPRECATION")
-                responseBuilder.setAuthentication(ids, sender, presentation)
+                responseBuilder.setAuthentication(form.targetIds(), sender, presentation)
                 callback.onSuccess(responseBuilder.build())
                 return
             }
 
-            // Direct autofill mode (Require Auth toggled OFF in SSE Vault Settings)
+            // Direct autofill mode (Require Auth toggled OFF in SSE Vault Settings): exact matches only.
             var addedCount = 0
-            for (entry in matches.take(8)) {
+            for (entry in matches.exact.take(8)) {
                 val ds = buildDatasetForEntry(this, entry, form.usernameId, form.passwordId)
                 if (ds != null) {
                     responseBuilder.addDataset(ds)
@@ -131,7 +147,7 @@ class SseAutofillService : AutofillService() {
                 }
             }
 
-            callback.onSuccess(if (addedCount > 0 || form.passwordId != null) responseBuilder.build() else null)
+            callback.onSuccess(if (addedCount > 0 || hasSave) responseBuilder.build() else null)
         } catch (_: Exception) {
             callback.onSuccess(null)
         }
@@ -207,10 +223,12 @@ class SseAutofillService : AutofillService() {
             )
             val intent = Intent(context, SseAutofillAuthActivity::class.java).apply {
                 putExtra(SseAutofillAuthActivity.EXTRA_WEB_DOMAIN, form.webDomain ?: "")
+                putExtra(SseAutofillAuthActivity.EXTRA_WEB_SCHEME, form.webScheme ?: "")
                 putExtra(SseAutofillAuthActivity.EXTRA_PACKAGE_NAME, form.packageName ?: "")
                 putExtra(SseAutofillAuthActivity.EXTRA_USERNAME_ID, form.usernameId)
                 putExtra(SseAutofillAuthActivity.EXTRA_PASSWORD_ID, form.passwordId)
                 putExtra(SseAutofillAuthActivity.EXTRA_FORCE_PICKER, true)
+                putExtra(SseAutofillAuthActivity.EXTRA_FOR_RESPONSE, false)
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
@@ -239,104 +257,144 @@ class SseAutofillService : AutofillService() {
             return builder.build()
         }
 
-        fun addSaveInfo(responseBuilder: FillResponse.Builder, form: ParsedAutofillForm) {
-            val passId = form.passwordId ?: return
+        /** Returns true when a SaveInfo was registered (there is a password or new-password field). */
+        fun addSaveInfo(responseBuilder: FillResponse.Builder, form: ParsedAutofillForm): Boolean {
+            val passId = form.passwordId ?: form.newPasswordId ?: return false
             val requiredIds = arrayOf(passId)
             val saveBuilder = SaveInfo.Builder(SaveInfo.SAVE_DATA_TYPE_PASSWORD, requiredIds)
             if (form.usernameId != null) {
                 saveBuilder.setOptionalIds(arrayOf(form.usernameId))
             }
             responseBuilder.setSaveInfo(saveBuilder.build())
+            return true
         }
 
+        private enum class Kind { USERNAME, PASSWORD, NEW_PASSWORD }
+
+        private data class Candidate(
+            val id: AutofillId,
+            val kind: Kind,
+            val domain: String?,
+            val scheme: String?,
+            val value: String
+        )
+
+        private val NOT_CREDENTIAL_WORDS = listOf(
+            "otp", "captcha", "coupon", "promo", "search", "query", "verification", "zip", "postal", "cvv", "card"
+        )
+
+        /**
+         * Finds the login fields of one form.
+         *
+         * Security: every field remembers the web origin of ITS OWN node. Fields are grouped by origin and the
+         * group that holds the password is used, so a login form embedded from another origin (an ad or an
+         * iframe on a trusted page) can never receive credentials that were matched for the page's origin.
+         * Multi-step logins (username screen, then password screen) work: a group with only a username is
+         * used when no group has a password.
+         */
         fun parseStructure(structure: AssistStructure): ParsedAutofillForm {
-            var webDomain: String? = null
-            var usernameId: AutofillId? = null
-            var passwordId: AutofillId? = null
-            var usernameValue = ""
-            var passwordValue = ""
+            val candidates = ArrayList<Candidate>()
             val pkgName = structure.activityComponent?.packageName
 
-            fun walk(node: AssistStructure.ViewNode) {
-                val dom = node.webDomain
-                if (!dom.isNullOrBlank() && webDomain == null) {
-                    webDomain = dom
-                }
+            fun walk(node: AssistStructure.ViewNode, inheritedDomain: String?, inheritedScheme: String?) {
+                val dom = node.webDomain?.takeIf { it.isNotBlank() } ?: inheritedDomain
+                val rawScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.webScheme else null
+                val scheme = rawScheme?.takeIf { it.isNotBlank() } ?: inheritedScheme
 
                 val aid = node.autofillId
                 if (aid != null && node.visibility == View.VISIBLE) {
-                    val hints = node.autofillHints?.map { it.lowercase() } ?: emptyList()
-                    val inputType = node.inputType
-                    val variation = inputType and InputType.TYPE_MASK_VARIATION
-                    val htmlTag = node.htmlInfo?.tag?.lowercase() ?: ""
-                    val htmlAttrs = mutableMapOf<String, String>()
-                    node.htmlInfo?.attributes?.forEach { pair ->
-                        htmlAttrs[pair.first.lowercase()] = (pair.second ?: "").lowercase()
-                    }
-                    val htmlType = htmlAttrs["type"] ?: ""
-                    val htmlAutocomplete = htmlAttrs["autocomplete"] ?: ""
-                    val htmlName = htmlAttrs["name"] ?: ""
-                    val idEntry = (node.idEntry ?: "").lowercase()
-                    val hintText = (node.hint ?: "").lowercase()
-                    val combined = "$idEntry $hintText $htmlName $htmlAutocomplete"
-
-                    val isPassword =
-                        hints.any { it.contains("password") } ||
-                        htmlType == "password" ||
-                        htmlAutocomplete.contains("password") ||
-                        variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                        variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-                        variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-                        (isEditableNode(node, htmlTag, htmlType) &&
-                            (idEntry.contains("password") || idEntry.contains("passwd") || hintText.contains("password")))
-
-                    val isUsername = !isPassword && (
-                        hints.any { it.contains("username") || it.contains("email") || it.contains("phone") } ||
-                        htmlType == "email" ||
-                        htmlAutocomplete.contains("username") ||
-                        htmlAutocomplete.contains("email") ||
-                        variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
-                        variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
-                        (isEditableNode(node, htmlTag, htmlType) && (
-                            combined.contains("email") ||
-                            combined.contains("user") ||
-                            combined.contains("login") ||
-                            combined.contains("account") ||
-                            combined.contains("identifier")
-                        ))
-                    )
-
-                    val currentText = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
-                        ?: node.text?.toString()
-                        ?: ""
-
-                    if (isPassword && passwordId == null) {
-                        passwordId = aid
-                        if (currentText.isNotBlank()) passwordValue = currentText
-                    } else if (isUsername && usernameId == null) {
-                        usernameId = aid
-                        if (currentText.isNotBlank()) usernameValue = currentText
+                    val kind = classify(node)
+                    if (kind != null) {
+                        val text = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
+                            ?: node.text?.toString()
+                            ?: ""
+                        candidates.add(Candidate(aid, kind, dom, scheme, text))
                     }
                 }
-
                 for (i in 0 until node.childCount) {
-                    walk(node.getChildAt(i))
+                    walk(node.getChildAt(i), dom, scheme)
                 }
             }
 
             for (i in 0 until structure.windowNodeCount) {
                 val root = structure.getWindowNodeAt(i).rootViewNode
-                if (root != null) walk(root)
+                if (root != null) walk(root, null, null)
             }
 
+            val groups = candidates.groupBy { it.domain ?: "" }
+            val chosenKey = groups.entries.firstOrNull { e ->
+                e.value.any { it.kind == Kind.PASSWORD || it.kind == Kind.NEW_PASSWORD }
+            }?.key ?: groups.keys.firstOrNull()
+            val group = if (chosenKey != null) groups[chosenKey] ?: emptyList() else emptyList()
+
+            val pass = group.firstOrNull { it.kind == Kind.PASSWORD }
+            val newPass = group.firstOrNull { it.kind == Kind.NEW_PASSWORD }
+            val user = group.firstOrNull { it.kind == Kind.USERNAME }
+
             return ParsedAutofillForm(
-                webDomain = webDomain,
+                webDomain = chosenKey?.takeIf { it.isNotEmpty() },
+                webScheme = group.firstOrNull { it.scheme != null }?.scheme,
                 packageName = pkgName,
-                usernameId = usernameId,
-                passwordId = passwordId,
-                usernameValue = usernameValue,
-                passwordValue = passwordValue
+                usernameId = user?.id,
+                passwordId = pass?.id,
+                newPasswordId = newPass?.id,
+                usernameValue = user?.value ?: "",
+                passwordValue = (pass ?: newPass)?.value ?: ""
             )
+        }
+
+        private fun classify(node: AssistStructure.ViewNode): Kind? {
+            val hints = node.autofillHints?.map { it.lowercase() } ?: emptyList()
+            val variation = node.inputType and InputType.TYPE_MASK_VARIATION
+            val htmlTag = node.htmlInfo?.tag?.lowercase() ?: ""
+            val htmlAttrs = mutableMapOf<String, String>()
+            node.htmlInfo?.attributes?.forEach { pair ->
+                htmlAttrs[pair.first.lowercase()] = (pair.second ?: "").lowercase()
+            }
+            val htmlType = htmlAttrs["type"] ?: ""
+            val htmlAutocomplete = htmlAttrs["autocomplete"] ?: ""
+            val htmlName = htmlAttrs["name"] ?: ""
+            val idEntry = (node.idEntry ?: "").lowercase()
+            val hintText = (node.hint ?: "").lowercase()
+            val combined = "$idEntry $hintText $htmlName $htmlAutocomplete"
+
+            // One-time codes, search boxes, card fields, coupons: never credentials.
+            val excluded =
+                hints.any { it.contains("one-time") || it.contains("otp") || it.contains("creditcard") || it.contains("postal") } ||
+                    htmlAutocomplete.contains("one-time-code") ||
+                    htmlType == "search" ||
+                    NOT_CREDENTIAL_WORDS.any { combined.contains(it) }
+            if (excluded) return null
+
+            val editable = isEditableNode(node, htmlTag, htmlType)
+            val isNewPassword = hints.any { it.contains("new-password") || it == "newpassword" } ||
+                htmlAutocomplete.contains("new-password")
+
+            val isPassword =
+                hints.any { it.contains("password") } ||
+                    htmlType == "password" ||
+                    htmlAutocomplete.contains("password") ||
+                    variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    (editable && (idEntry.contains("password") || idEntry.contains("passwd") || hintText.contains("password")))
+            if (isPassword) return if (isNewPassword) Kind.NEW_PASSWORD else Kind.PASSWORD
+
+            val isUsername =
+                hints.any { it.contains("username") || it.contains("email") || it.contains("phone") } ||
+                    htmlType == "email" ||
+                    htmlAutocomplete.contains("username") ||
+                    htmlAutocomplete.contains("email") ||
+                    variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                    variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                    (editable && (
+                        combined.contains("email") ||
+                            combined.contains("user") ||
+                            combined.contains("login") ||
+                            combined.contains("account") ||
+                            combined.contains("identifier")
+                        ))
+            return if (isUsername) Kind.USERNAME else null
         }
 
         private fun isEditableNode(

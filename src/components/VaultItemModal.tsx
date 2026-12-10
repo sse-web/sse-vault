@@ -85,6 +85,8 @@ export function VaultItemModal() {
     refreshFolders,
   } = useVault();
   const initialItem = modal.editingItem;
+  // One token per opened form: re-submitting the same create cannot add the entry twice.
+  const createRequestIdRef = useRef(`web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`);
   const lockedDomain = modal.lockedDomain;
   const presetParent = modal.presetOAuthParent;
   const isEdit = Boolean(initialItem);
@@ -569,6 +571,10 @@ export function VaultItemModal() {
         totpSecret: finalTotp,
         notes,
         favorite,
+        // Phase 4: lets the server refuse to overwrite a newer edit made on another device/browser,
+        // and makes a double-submitted create return the same entry instead of a duplicate.
+        ...(isEdit && initialItem?.updatedAt ? { baseUpdatedAt: initialItem.updatedAt } : {}),
+        ...(!isEdit ? { clientRequestId: createRequestIdRef.current } : {}),
         ...(isEdit
           ? {
               securityCodesMode: finalCodesMode,
@@ -600,6 +606,15 @@ export function VaultItemModal() {
       });
       const j = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && j.code === "SYNC_CONFLICT") {
+          // Show the newer version in the list, keep the user's form so nothing they typed is lost.
+          if (j.item) upsertItem(j.item as VaultItemDTO);
+          setError(
+            "This entry was changed on another device or tab. The latest version is now in your vault: copy what you need from this form, close it, and edit the entry again."
+          );
+          setSaving(false);
+          return;
+        }
         setError(j.error || "Could not save vault entry.");
         setSaving(false);
         return;

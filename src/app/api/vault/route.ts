@@ -21,6 +21,7 @@ import { prepareOrganization, prepareWallet } from "@/lib/vault-fields";
 import { logVaultActivity } from "@/lib/activity";
 import { resolveOAuthProviderDomain } from "@/lib/oauth-links";
 import type { StoredSecurityCode } from "@/lib/vault-types";
+import { CLIENT_REQUEST_ID_PATTERN, ensureSyncIndexes, isDuplicateKeyError } from "@/lib/sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,6 +76,8 @@ const createItemSchema = z.object({
   tags: z.array(z.string().max(60)).max(20).optional(),
   folderId: z.string().max(40).nullable().optional(),
   favorite: z.boolean().optional().default(false),
+  /** Phase 4: idempotency token; a retry of the same create returns the existing entry. */
+  clientRequestId: z.string().regex(CLIENT_REQUEST_ID_PATTERN).optional(),
 });
 
 export async function GET(req: Request) {
@@ -334,18 +337,51 @@ export async function POST(req: Request) {
     keyFingerprint,
     hexcode: storeHex ? activeHex : null,
     deletedAt: null,
+    ...(d.clientRequestId ? { clientRequestId: d.clientRequestId } : {}),
     createdAt: now,
     updatedAt: now,
   };
 
   const { vaultItems } = await getVaultCollections();
+
+  // Phase 4: idempotent create. A retried request (same clientRequestId) returns the entry
+  // that already exists instead of inserting a duplicate.
+  const replayExisting = async () => {
+    const prior = await vaultItems.findOne({ ownerUserId: ctx.userId, clientRequestId: d.clientRequestId });
+    if (!prior) return null;
+    return NextResponse.json(
+      {
+        ok: true,
+        deduplicated: true,
+        addedToExistingGroup: false,
+        item: serializeVaultDoc(prior, { maskWallet: wantsMaskedWallet(req) }),
+      },
+      { status: 200, headers: NO_CACHE }
+    );
+  };
+  if (d.clientRequestId) {
+    await ensureSyncIndexes(vaultItems);
+    const replay = await replayExisting();
+    if (replay) return replay;
+  }
+
   const existingGroupCount = await vaultItems.countDocuments({
     ownerUserId: ctx.userId,
     domainKey,
     $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
   });
 
-  const inserted = await vaultItems.insertOne(doc);
+  let inserted;
+  try {
+    inserted = await vaultItems.insertOne(doc);
+  } catch (e) {
+    // Two concurrent retries: the unique index rejected the second one.
+    if (d.clientRequestId && isDuplicateKeyError(e)) {
+      const replay = await replayExisting();
+      if (replay) return replay;
+    }
+    throw e;
+  }
   const created = await vaultItems.findOne({ _id: inserted.insertedId });
   if (entryType === "card") {
     await logVaultActivity(ctx.userId, "wallet_change", "Added a wallet record");

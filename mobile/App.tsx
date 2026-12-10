@@ -29,6 +29,8 @@ import { ReauthProvider } from "./src/reauth";
 import Notifications from "./src/screens/Notifications";
 import Folders from "./src/screens/Folders";
 import SharedLinks from "./src/screens/SharedLinks";
+import Sync from "./src/screens/Sync";
+import { useReduceMotion, useResponsive } from "./src/responsive";
 import { WhatsNewModal, useWhatsNewAutoOpen } from "./src/WhatsNew";
 
 type Tab = "vault" | "auth" | "security" | "settings";
@@ -39,6 +41,7 @@ type Overlay =
   | { kind: "notifications" }
   | { kind: "folders" }
   | { kind: "shares" }
+  | { kind: "sync" }
   | {
       kind: "form";
       id?: string;
@@ -57,32 +60,48 @@ type Overlay =
 // Survives theme-change remounts so you stay on the same tab.
 let lastTab: Tab = "vault";
 
-function OfflineBar() {
+/** Always-visible sync state (hidden only when everything is up to date). Tapping acts on the state. */
+function SyncBar({ onOpenSync }: { onOpenSync: () => void }) {
   const { offline, reconnect, busy } = useAuth();
-  const { savedAt, pendingSyncCount, syncing, syncQueue } = useVault();
-  if (!offline && pendingSyncCount === 0) return null;
+  const { syncStatus, syncQueue } = useVault();
+  if (syncStatus.state === "synced") return null;
+  const tint = { ok: c.ok, info: c.info, warn: c.warn, danger: c.danger }[syncStatus.tone];
+  const icon =
+    syncStatus.state === "offline" ? "cloud-offline" : syncStatus.state === "conflict" ? "git-compare" : syncStatus.state === "error" ? "alert-circle" : "sync";
+  const action =
+    syncStatus.state === "offline" ? "Reconnect" : syncStatus.state === "conflict" ? "Review" : syncStatus.state === "syncing" ? "" : "Details";
+  const onPress = () => {
+    if (syncStatus.state === "offline") void reconnect();
+    else if (syncStatus.state === "retrying" || syncStatus.state === "error" || syncStatus.state === "pending") void syncQueue({ force: true });
+    else onOpenSync();
+  };
   return (
     <Pressable
-      onPress={() => (offline ? void reconnect() : void syncQueue())}
+      onPress={onPress}
+      onLongPress={onOpenSync}
+      accessibilityRole="button"
+      accessibilityLabel={`${syncStatus.label}. ${syncStatus.detail}`}
+      accessibilityHint="Double tap to act. Touch and hold for sync details."
+      accessibilityLiveRegion="polite"
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
         paddingHorizontal: 16,
+        minHeight: 44,
         paddingVertical: 8,
-        backgroundColor: c.warn + "26",
+        backgroundColor: tint + "26",
         borderBottomWidth: 1,
-        borderBottomColor: c.warn + "55",
+        borderBottomColor: tint + "55",
       }}
     >
-      <Ionicons name={offline ? "cloud-offline" : "sync"} size={16} color={c.warn} />
-      <Text style={{ color: c.text, fontSize: 12, flex: 1 }}>
-        {offline
-          ? `Offline${pendingSyncCount > 0 ? ` · ${pendingSyncCount} change(s) queued` : savedAt ? ` · synced ${new Date(savedAt).toLocaleTimeString()}` : ""}`
-          : `${pendingSyncCount} offline change(s) pending sync`}
+      <Ionicons name={icon} size={16} color={tint} />
+      <Text style={{ color: c.text, fontSize: 12, flex: 1 }} numberOfLines={2} maxFontSizeMultiplier={1.4}>
+        {syncStatus.label}
+        {syncStatus.detail ? ` · ${syncStatus.detail}` : ""}
       </Text>
-      <Text style={{ color: c.warn, fontWeight: "800", fontSize: 12 }}>
-        {busy || syncing ? "Syncing…" : offline ? "Reconnect" : "Sync now"}
+      <Text style={{ color: tint, fontWeight: "800", fontSize: 12 }} maxFontSizeMultiplier={1.4}>
+        {busy ? "Working…" : action}
       </Text>
     </Pressable>
   );
@@ -175,16 +194,19 @@ function FloatingTabBar({
 /** One tab: the highlight pill fades in and the icon springs when selected. */
 function TabItem({ tab, on, onPress }: { tab: TabDef; on: boolean; onPress: () => void }) {
   const a = useRef(new Animated.Value(on ? 1 : 0)).current;
+  const reduceMotion = useReduceMotion();
   useEffect(() => {
-    Animated.spring(a, { toValue: on ? 1 : 0, useNativeDriver: true, speed: 18, bounciness: 9 }).start();
-  }, [on, a]);
+    if (reduceMotion) a.setValue(on ? 1 : 0);
+    else Animated.spring(a, { toValue: on ? 1 : 0, useNativeDriver: true, speed: 18, bounciness: 9 }).start();
+  }, [on, a, reduceMotion]);
   return (
     <Pressable
       onPress={onPress}
-      accessibilityRole="button"
+      accessibilityRole="tab"
       accessibilityLabel={tab.label}
       accessibilityState={{ selected: on }}
-      style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 7 }}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 7, minHeight: 52 }}
     >
       <Animated.View
         pointerEvents="none"
@@ -210,14 +232,50 @@ function TabItem({ tab, on, onPress }: { tab: TabDef; on: boolean; onPress: () =
       >
         <Ionicons name={tab.icon} size={21} color={on ? c.accent : c.faint} />
       </Animated.View>
-      <Text style={{ color: on ? c.accent : c.faint, fontSize: 10, fontWeight: "700", marginTop: 1 }}>{tab.label}</Text>
+      <Text style={{ color: on ? c.accent : c.faint, fontSize: 10, fontWeight: "700", marginTop: 1 }} maxFontSizeMultiplier={1.3}>{tab.label}</Text>
     </Pressable>
+  );
+}
+
+/** Vertical navigation for tablets, foldables and landscape (>= 840dp wide). */
+function NavRail({ tabs, active, onChange, onAdd }: { tabs: TabDef[]; active: Tab; onChange: (t: Tab) => void; onAdd: () => void }) {
+  return (
+    <View
+      accessibilityRole="tablist"
+      style={{ width: 88, paddingVertical: 12, alignItems: "center", gap: 6, backgroundColor: c.card, borderRightWidth: 1, borderRightColor: c.border }}
+    >
+      <Pressable
+        onPress={onAdd}
+        accessibilityRole="button"
+        accessibilityLabel="Add new entry"
+        style={({ pressed }) => ({ width: 56, height: 56, borderRadius: 28, backgroundColor: c.accent, alignItems: "center", justifyContent: "center", marginBottom: 10, opacity: pressed ? 0.85 : 1 })}
+      >
+        <Ionicons name="add" size={28} color={c.accentText} />
+      </Pressable>
+      {tabs.map((t) => {
+        const on = active === t.id;
+        return (
+          <Pressable
+            key={t.id}
+            onPress={() => onChange(t.id)}
+            accessibilityRole="tab"
+            accessibilityLabel={t.label}
+            accessibilityState={{ selected: on }}
+            style={{ width: 76, minHeight: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.accentSoft : "transparent" }}
+          >
+            <Ionicons name={t.icon} size={22} color={on ? c.accent : c.faint} />
+            <Text style={{ color: on ? c.accent : c.faint, fontSize: 11, fontWeight: "700", marginTop: 2 }} maxFontSizeMultiplier={1.3}>{t.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
 const TAB_ORDER: Tab[] = ["vault", "auth", "security", "settings"];
 
 function Main() {
+  const { cls, maxWidth } = useResponsive();
   const [tab, setTabState] = useState<Tab>(lastTab);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [whatsNewOpen, closeWhatsNew] = useWhatsNewAutoOpen(true);
@@ -302,6 +360,8 @@ function Main() {
     body = <Folders onBack={back} />;
   } else if (overlay?.kind === "shares") {
     body = <SharedLinks onBack={back} />;
+  } else if (overlay?.kind === "sync") {
+    body = <Sync onBack={back} />;
   } else if (overlay?.kind === "notifications") {
     body = <Notifications onBack={back} />;
   } else if (overlay?.kind === "devices") {
@@ -344,17 +404,29 @@ function Main() {
               onNotifications={() => setOverlay({ kind: "notifications" })}
               onFolders={() => setOverlay({ kind: "folders" })}
               onShares={() => setOverlay({ kind: "shares" })}
+              onSync={() => setOverlay({ kind: "sync" })}
             />
           )}
         </Enter>
-        <FloatingTabBar
-          tabs={tabs}
-          active={tab}
-          onChange={setTab}
-          onAdd={() => setOverlay({ kind: "form" })}
-        />
+        {cls !== "expanded" ? (
+          <FloatingTabBar
+            tabs={tabs}
+            active={tab}
+            onChange={setTab}
+            onAdd={() => setOverlay({ kind: "form" })}
+          />
+        ) : null}
       </View>
     );
+    if (cls === "expanded") {
+      const inner = body;
+      body = (
+        <View style={{ flex: 1, flexDirection: "row" }}>
+          <NavRail tabs={tabs} active={tab} onChange={setTab} onAdd={() => setOverlay({ kind: "form" })} />
+          <View style={{ flex: 1 }}>{inner}</View>
+        </View>
+      );
+    }
   }
 
   const overlayKey = overlay
@@ -363,15 +435,20 @@ function Main() {
 
   return (
     <View style={{ flex: 1 }}>
-      <OfflineBar />
+      <SyncBar onOpenSync={() => setOverlay({ kind: "sync" })} />
       <WhatsNewModal visible={whatsNewOpen} onClose={closeWhatsNew} />
-      {overlayKey ? (
-        <Enter key={overlayKey} dir={1}>
-          {body}
-        </Enter>
-      ) : (
-        body
-      )}
+      {/* Phone layouts are centred in a readable column on larger windows instead of stretching edge to edge. */}
+      <View style={{ flex: 1, alignItems: "center" }}>
+        <View style={{ flex: 1, width: "100%", maxWidth: cls === "expanded" && !overlay ? undefined : maxWidth }}>
+          {overlayKey ? (
+            <Enter key={overlayKey} dir={1}>
+              {body}
+            </Enter>
+          ) : (
+            body
+          )}
+        </View>
+      </View>
     </View>
   );
 }
