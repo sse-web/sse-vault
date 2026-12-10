@@ -24,6 +24,7 @@ import {
 } from "@/lib/session-registry";
 import { notify } from "@/lib/notifications";
 import { describeDevice } from "@/lib/device-info";
+import { buildDesktopRedirect } from "@/lib/desktop-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +34,9 @@ interface OAuthStatePayload {
   verifier: string;
   nextPath: string;
   mobile?: boolean;
+  desktop?: boolean;
+  desktopRedirect?: string | null;
+  desktopState?: string | null;
   pinReset?: boolean;
   replaceSession?: string | null;
   device?: { name?: string; platform?: string; appVersion?: string | null } | null;
@@ -166,6 +170,7 @@ export async function GET(req: Request) {
     registered = await registerSession({
       userId: sub,
       native: Boolean(saved.mobile),
+      desktop: Boolean(saved.desktop),
       hints,
       deviceHints: saved.mobile
         ? {
@@ -203,6 +208,7 @@ export async function GET(req: Request) {
   const deviceLabel = describeDevice({
     userAgent: hints.userAgent,
     native: Boolean(saved.mobile),
+    desktop: Boolean(saved.desktop),
     hints: saved.mobile
       ? {
           deviceName: saved.device?.name,
@@ -217,7 +223,9 @@ export async function GET(req: Request) {
     "sign_in",
     saved.pinReset
       ? `Re-authenticated via SSE Accounts for Vault PIN reset (${deviceLabel})`
-      : saved.mobile
+      : saved.desktop
+        ? `Signed in on SSE Vault desktop (${deviceLabel})`
+        : saved.mobile
         ? `Signed in on SSE Vault app (${deviceLabel})`
         : `Signed in on SSE Vault web (${deviceLabel})`
   );
@@ -233,7 +241,7 @@ export async function GET(req: Request) {
         type: "new_device_signin",
         dedupeKey: `new_device:${registered.publicId}`,
         title: "New device signed in",
-        body: `Your SSE Vault was signed in on a new device: ${deviceLabel} (${saved.mobile ? "app" : "web"}). If this was not you, open Devices & Sessions and sign it out.`,
+        body: `Your SSE Vault was signed in on a new device: ${deviceLabel} (${saved.desktop ? "desktop app" : saved.mobile ? "app" : "web"}). If this was not you, open Devices & Sessions and sign it out.`,
       });
     }
   } catch {
@@ -277,6 +285,21 @@ export async function GET(req: Request) {
   const target = saved.pinReset
     ? `${baseTarget}${baseTarget.includes("?") ? "&" : "?"}pin_reset=1`
     : baseTarget;
+
+  if (saved.desktop) {
+    // Deliver the token to the desktop app's loopback listener (re-validated here: never an open redirect).
+    const loc = buildDesktopRedirect(saved.desktopRedirect, encryptCookiePayload(sessionPayload), saved.desktopState);
+    if (!loc) return fail("Desktop sign-in could not be completed. Please try again from the app.");
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: loc,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Set-Cookie": `${OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0`,
+      },
+    });
+  }
 
   if (saved.mobile) {
     const token = encryptCookiePayload(sessionPayload);

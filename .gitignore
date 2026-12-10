@@ -10,3 +10,8 @@ android/
 *.jks
 *.keystore
 release-output/
+package-lock.json
+# Desktop app build output
+desktop/node_modules/
+desktop/dist/
+desktop/release/

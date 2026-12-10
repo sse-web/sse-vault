@@ -1,0 +1,56 @@
+appId: com.sse.vault.desktop
+productName: SSE Vault
+copyright: SSE
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+asar: true
+asarUnpack: []
+extraResources:
+  - from: build/tray
+    to: tray
+afterPack: scripts/after-pack.cjs
+# Installers are named desktop-friendly; the release tag must be desktop-vX.Y.Z (see docs/PHASE5_DESKTOP_APPLICATION.md)
+artifactName: "SSE-Vault-${version}-${os}-${arch}.${ext}"
+
+win:
+  target:
+    - { target: nsis, arch: [x64, arm64] }
+  # Code signing: see the docs. Configure via env (CSC_LINK / CSC_KEY_PASSWORD) or Azure Trusted Signing options.
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+
+mac:
+  category: public.app-category.productivity
+  target:
+    - { target: dmg, arch: [arm64, x64] }
+    - { target: zip, arch: [arm64, x64] }
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # Notarization needs APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID (or an API key) in the environment.
+  notarize: true
+dmg:
+  sign: false
+
+linux:
+  category: Utility
+  target:
+    - { target: AppImage, arch: [x64, arm64] }
+    - { target: deb, arch: [x64, arm64] }
+  maintainer: SSE
+  synopsis: SSE Vault password manager
+  desktop:
+    Name: SSE Vault
+    Comment: Password manager
+    Categories: Utility;Security;
+    StartupWMClass: SSE Vault
+publish: null

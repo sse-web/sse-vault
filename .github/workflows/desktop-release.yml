@@ -1,0 +1,73 @@
+# TEMPLATE, NOT RUN OR VERIFIED: builds the desktop installers on the three operating systems and attaches them to a
+# GitHub release tagged desktop-vX.Y.Z. Read docs/PHASE5_DESKTOP_APPLICATION.md ("Packaging and signing") first.
+# Required repository secrets are listed there; builds still work WITHOUT them but produce UNSIGNED installers.
+name: Desktop release
+on:
+  push:
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npx tsx --test tests/phase5-*.test.ts
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, script: dist:win, csc_link: "${{ secrets.WIN_CSC_LINK }}", csc_pass: "${{ secrets.WIN_CSC_KEY_PASSWORD }}" }
+          - { os: macos-latest, script: dist:mac, csc_link: "${{ secrets.MAC_CSC_LINK }}", csc_pass: "${{ secrets.MAC_CSC_KEY_PASSWORD }}" }
+          - { os: ubuntu-latest, script: dist:linux, csc_link: "", csc_pass: "" }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install
+      - run: npm run ${{ matrix.script }}
+        env:
+          # electron-builder reads CSC_LINK / CSC_KEY_PASSWORD: the Windows .pfx on the Windows job, the Developer ID
+          # .p12 on the macOS job (see the matrix). Both optional: without them the installers are UNSIGNED.
+          CSC_LINK: ${{ matrix.csc_link }}
+          CSC_KEY_PASSWORD: ${{ matrix.csc_pass }}
+          # macOS notarization - optional
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: installers, merge-multiple: true }
+      - name: Checksums
+        run: cd installers && sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: installers/*
+          # Must NOT be the repository's "latest" release: the Android updater reads /releases/latest.
+          make_latest: "false"
+          draft: true  # review, then publish by hand

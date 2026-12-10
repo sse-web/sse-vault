@@ -14,3 +14,8 @@ A mobile-first Obsidian-Carbon & Warm-Ivory security vault built with Next.js 15
 ## Native app
 
 A native Android app (React Native / Expo) lives in [`mobile/`](./mobile). See [mobile/README.md](./mobile/README.md). Build it from **Actions → Build SSE Vault native app (APK)**.
+
+
+## Desktop app
+
+Windows/macOS/Linux client in `desktop/`. See `docs/PHASE5_DESKTOP_APPLICATION.md` (architecture, security model, packaging/signing, and what is and is not tested).

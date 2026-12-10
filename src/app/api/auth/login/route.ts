@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth";
 import { getLoginScopesForVault } from "@/lib/scope-enforcement";
 import { isValidPublicSessionId } from "@/lib/session-registry";
+import { isValidDesktopState, parseDesktopRedirect } from "@/lib/desktop-auth";
 import {
   normalizePlatform,
   sanitizeLabel,
@@ -23,7 +24,11 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const rawNext = searchParams.get("next") || "/vault";
-  const mobile = searchParams.get("mobile") === "1";
+  // Desktop app: same flow as a native app, but the token is handed to a loopback listener (see desktop-auth.ts).
+  const desktop = searchParams.get("desktop") === "1";
+  const desktopRedirect = desktop ? parseDesktopRedirect(searchParams.get("desktop_redirect")) : null;
+  const desktopState = desktop ? searchParams.get("desktop_state") : null;
+  const mobile = searchParams.get("mobile") === "1" || desktop;
   const pinReset = searchParams.get("pin_reset") === "1";
   // Re-auth (PIN reset) can ask to replace the caller's previous session. The
   // callback only honours it for a session owned by the user who just signed in.
@@ -39,6 +44,10 @@ export async function GET(req: Request) {
     : null;
   const nextPath =
     rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/vault";
+
+  if (desktop && (!desktopRedirect || !isValidDesktopState(desktopState))) {
+    return NextResponse.json({ error: "Invalid desktop sign-in request." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
 
   const clientId = getOAuthClientId();
   if (!clientId) {
@@ -71,6 +80,9 @@ export async function GET(req: Request) {
     verifier,
     nextPath,
     mobile,
+    desktop,
+    desktopRedirect,
+    desktopState,
     pinReset,
     device,
     replaceSession,

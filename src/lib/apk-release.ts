@@ -113,6 +113,10 @@ function mapRelease(
   };
 }
 
+export function isDesktopTag(tag: string | undefined | null): boolean {
+  return (tag || "").startsWith("desktop-v");
+}
+
 export async function fetchLatestApkRelease(): Promise<ApkReleaseInfo> {
   const repo = DEFAULT_APK_REPO;
   const hasToken = Boolean((process.env.GITHUB_TOKEN || "").trim());
@@ -125,17 +129,18 @@ export async function fetchLatestApkRelease(): Promise<ApkReleaseInfo> {
     );
     if (latestRes.ok) {
       const json = (await latestRes.json()) as GitHubReleaseResponse;
-      return mapRelease(repo, json, hasToken);
+      // Desktop releases (tag desktop-vX.Y.Z) live in the same repo: never offer one as the Android update.
+      if (!isDesktopTag(json.tag_name)) return mapRelease(repo, json, hasToken);
     }
 
     const listRes = await fetch(
-      `https://api.github.com/repos/${repo}/releases?per_page=5`,
+      `https://api.github.com/repos/${repo}/releases?per_page=20`,
       { headers, cache: "no-store" }
     );
     if (listRes.ok) {
       const list = (await listRes.json()) as GitHubReleaseResponse[];
       const firstValid = Array.isArray(list)
-        ? list.find((r) => !r.draft) || null
+        ? list.find((r) => !r.draft && !isDesktopTag(r.tag_name)) || null
         : null;
       return mapRelease(repo, firstValid, hasToken);
     }
