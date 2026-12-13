@@ -526,7 +526,7 @@ jobs:
           : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD secret}"
           mkdir -p android/app/keystore
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/keystore/sse-vault-release.jks
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((30000 + GITHUB_RUN_NUMBER))
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           python3 - <<'PYCODE'
