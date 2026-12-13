@@ -80,3 +80,19 @@ The vault locks only when the app/tab has been in the **background** for the cho
 ## Deploy order
 
 Backend/API changes first (Vercel), then the app release.
+
+---
+
+## Release automation (Phase 6)
+
+The release pipeline now verifies every build, records OTA versions for rollback, publishes a checksummed
+manifest with each release, verifies the published release and the live web deployment, and announces
+verified releases once. The authoritative description (workflow map, required secrets and variables,
+rollback runbook and its limits, manifest format, first-run checklist) is in
+[`docs/PHASE6_RELEASE_AUTOMATION.md`](../docs/PHASE6_RELEASE_AUTOMATION.md).
+
+Quick reference:
+* Release / OTA: Actions → **SSE Vault App Update & Release** (same inputs as before).
+* Bad OTA update: Actions → **OTA Rollback** (try **dry run** first).
+* Check production: Actions → **Verify Deployment**.
+

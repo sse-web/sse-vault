@@ -1,0 +1,50 @@
+name: Release Notification
+
+# Announces a release that a human published (for example a desktop draft) or re-sends a missed
+# announcement. Releases created by "SSE Vault App Update & Release" are announced by that workflow
+# itself (events caused by GITHUB_TOKEN do not trigger other workflows). Both paths share the same
+# duplicate marker, so a release is announced at most once.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce, for example v2.7.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-notify-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Announce release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # OTA records and the OTA state holder are not user-facing releases.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.prerelease && !startsWith(github.event.release.tag_name, 'ota-'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Announce
+        uses: ./.github/actions/notify-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_WEBHOOK_URL: ${{ secrets.RELEASE_WEBHOOK_URL }}
+        with:
+          tag: ${{ github.event.release.tag_name || inputs.tag }}
+          repo: ${{ github.repository }}

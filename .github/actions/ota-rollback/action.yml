@@ -1,0 +1,124 @@
+name: OTA rollback
+description: >
+  Roll an EAS Update channel back to the last verified update (or to the embedded bundle) and record it in the
+  OTA state file. Used by the manual "OTA Rollback" workflow and by the optional automatic rollback in
+  "SSE Vault App Update & Release". Requires EXPO_TOKEN in the calling step's environment.
+
+inputs:
+  channel:
+    description: EAS channel to roll back
+    required: true
+  runtime_version:
+    description: Runtime version whose updates are affected (mobile/app.json expo.runtimeVersion)
+    required: true
+  mode:
+    description: previous-good | specific-group | embedded
+    required: false
+    default: previous-good
+  group_id:
+    description: Update group to republish (mode = specific-group)
+    required: false
+    default: ""
+  reason:
+    description: Why (recorded in the EAS update message)
+    required: false
+    default: rollback
+  dry_run:
+    description: "true = only print the plan and the command"
+    required: false
+    default: "false"
+  state_file:
+    description: Path to the channel's OTA state JSON
+    required: true
+  eas_cli_version:
+    description: eas-cli version (pin it)
+    required: false
+    default: latest
+
+outputs:
+  performed:
+    description: "true when the rollback command ran"
+    value: ${{ steps.run.outputs.performed }}
+  target_group:
+    description: Update group that was restored
+    value: ${{ steps.plan.outputs.target }}
+  new_group:
+    description: Group id created by the republish (empty for embedded mode)
+    value: ${{ steps.run.outputs.new_group }}
+
+runs:
+  using: composite
+  steps:
+    - name: Plan rollback
+      id: plan
+      shell: bash
+      env:
+        STATE: ${{ inputs.state_file }}
+        RV: ${{ inputs.runtime_version }}
+        MODE: ${{ inputs.mode }}
+        GROUP: ${{ inputs.group_id }}
+      run: |
+        set -euo pipefail
+        if [[ "$MODE" == "embedded" ]]; then
+          echo "target=embedded" >> "$GITHUB_OUTPUT"
+          echo "Rolling back to the bundle embedded in the installed binaries (runtime $RV)."
+          exit 0
+        fi
+        ARGS=(plan --state "$STATE" --runtime "$RV")
+        if [[ "$MODE" == "specific-group" ]]; then
+          [[ -n "$GROUP" ]] || { echo "::error::group_id is required for mode specific-group"; exit 1; }
+          ARGS+=(--group "$GROUP")
+        fi
+        if ! node scripts/release/ota-state.mjs "${ARGS[@]}" > "$RUNNER_TEMP/rollback-plan.json"; then
+          echo "::error::$(node -p "require(process.argv[1]).reason" "$RUNNER_TEMP/rollback-plan.json")"
+          exit 1
+        fi
+        cat "$RUNNER_TEMP/rollback-plan.json"
+        TARGET="$(node -p "require(process.argv[1]).target.groupId" "$RUNNER_TEMP/rollback-plan.json")"
+        WARNING="$(node -p "require(process.argv[1]).warning || ''" "$RUNNER_TEMP/rollback-plan.json")"
+        [[ -z "$WARNING" ]] || echo "::warning::$WARNING"
+        echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+    - name: Roll back
+      id: run
+      shell: bash
+      env:
+        STATE: ${{ inputs.state_file }}
+        CHANNEL: ${{ inputs.channel }}
+        RV: ${{ inputs.runtime_version }}
+        MODE: ${{ inputs.mode }}
+        TARGET: ${{ steps.plan.outputs.target }}
+        REASON: ${{ inputs.reason }}
+        DRY: ${{ inputs.dry_run }}
+        EAS_VERSION: ${{ inputs.eas_cli_version }}
+      run: |
+        set -euo pipefail
+        MSG="Rollback (${MODE}): ${REASON}"
+        mapfile -d '' -t EAS_ARGS < <(node scripts/release/ota-state.mjs eas-args --mode "$MODE" --group "$TARGET" --channel "$CHANNEL" --runtime "$RV" --message "$MSG" --nul)
+        echo "Command: npx eas-cli@${EAS_VERSION} ${EAS_ARGS[*]}"
+        if [[ "$DRY" == "true" ]]; then
+          echo "performed=false" >> "$GITHUB_OUTPUT"
+          echo "new_group=" >> "$GITHUB_OUTPUT"
+          {
+            echo "### OTA rollback (dry run)"
+            echo "Nothing was changed. Would run: \`eas-cli@${EAS_VERSION} ${EAS_ARGS[*]}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        : "${EXPO_TOKEN:?EXPO_TOKEN must be set in the calling step environment}"
+        FROM="$(node -p "require(process.argv[1]).servingGroupId || ''" "$STATE" 2>/dev/null || true)"
+        (cd mobile && npx --yes "eas-cli@${EAS_VERSION}" "${EAS_ARGS[@]}") | tee "$RUNNER_TEMP/rollback-output.json"
+        NEW=""
+        if node scripts/release/parse-eas-update.mjs "$RUNNER_TEMP/rollback-output.json" > "$RUNNER_TEMP/rollback-parsed.json" 2>/dev/null; then
+          NEW="$(node -p "require(process.argv[1]).groupId" "$RUNNER_TEMP/rollback-parsed.json")"
+        else
+          echo "::warning::Could not read a new update group id from the EAS output (expected for embedded rollbacks)."
+        fi
+        node scripts/release/ota-state.mjs applied --state "$STATE" --channel "$CHANNEL" --from "$FROM" --to "$TARGET" --republished "$NEW" --mode "$MODE"
+        echo "performed=true" >> "$GITHUB_OUTPUT"
+        echo "new_group=$NEW" >> "$GITHUB_OUTPUT"
+        {
+          echo "### OTA rollback performed"
+          echo "- Channel: \`${CHANNEL}\` · runtime \`${RV}\` · mode \`${MODE}\`"
+          echo "- Restored group: \`${TARGET}\`  → new group: \`${NEW:-n/a}\`"
+        } >> "$GITHUB_STEP_SUMMARY"

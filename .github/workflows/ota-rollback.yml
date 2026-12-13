@@ -1,0 +1,152 @@
+name: OTA Rollback
+
+# Emergency tool: point an EAS Update channel back at the last verified update (or at the embedded
+# bundle). Nothing is changed unless you type ROLLBACK in `confirm`. Use `dry_run` first to see the
+# exact plan and command. Limits are documented in docs/PHASE6_RELEASE_AUTOMATION.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "EAS channel to roll back"
+        required: true
+        type: string
+        default: production
+      mode:
+        description: "previous-good = republish the last verified update; specific-group = republish group_id; embedded = serve the bundle built into the app"
+        required: true
+        type: choice
+        default: previous-good
+        options:
+          - previous-good
+          - specific-group
+          - embedded
+      group_id:
+        description: "Update group id (mode = specific-group). Must be a group this pipeline published."
+        required: false
+        type: string
+      reason:
+        description: "Why you are rolling back (kept in the EAS update message)"
+        required: true
+        type: string
+      confirm:
+        description: "Type ROLLBACK to proceed"
+        required: true
+        type: string
+      dry_run:
+        description: "Only print the plan and the command"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sse-vault-ota-${{ inputs.channel }}
+  cancel-in-progress: false
+
+env:
+  EAS_CLI_VERSION: ${{ vars.EAS_CLI_VERSION || 'latest' }}
+  EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+
+jobs:
+  rollback:
+    name: Roll back ${{ inputs.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check confirmation
+        shell: bash
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY" != "true" && "$CONFIRM" != "ROLLBACK" ]]; then
+            echo "::error::Type ROLLBACK in the confirm input to proceed (or tick dry_run)."
+            exit 1
+          fi
+          [[ "$CHANNEL" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "::error::Invalid channel name"; exit 1; }
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Load OTA state for the channel
+        id: state
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATE="$RUNNER_TEMP/ota-state-$CHANNEL.json"
+          gh release download ota-state --pattern "ota-state-$CHANNEL.json" --dir "$RUNNER_TEMP" --clobber 2>/dev/null || true
+          if [[ ! -s "$STATE" && "${{ inputs.mode }}" != "embedded" ]]; then
+            echo "::error::No OTA history for channel $CHANNEL (release 'ota-state'). Only updates published by the release workflow can be rolled back to. Use mode=embedded to fall back to the bundle built into the app."
+            exit 1
+          fi
+          [[ -s "$STATE" ]] || echo '{"schemaVersion":1,"channel":"'"$CHANNEL"'","servingGroupId":null,"history":[]}' > "$STATE"
+          echo "file=$STATE" >> "$GITHUB_OUTPUT"
+          echo "runtime=$(node -p "require('./mobile/app.json').expo.runtimeVersion")" >> "$GITHUB_OUTPUT"
+
+      - name: Validate EAS credentials
+        if: inputs.dry_run != true
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          : "${EXPO_TOKEN:?Missing EXPO_TOKEN repository secret}"
+          : "${EAS_PROJECT_ID:?Missing EAS_PROJECT_ID repository variable/secret}"
+
+      - name: Install EAS dependencies
+        if: inputs.dry_run != true
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      # The Expo project id is injected into mobile/app.json in the CI workspace only (nothing is committed),
+      # exactly as the OTA publish job does. EAS needs it to know which project to roll back.
+      - name: Configure EAS project
+        if: inputs.dry_run != true
+        working-directory: mobile
+        env:
+          OTA_CHANNEL: ${{ inputs.channel }}
+        run: node scripts/configure-ota.mjs --require
+
+      - name: Roll back
+        id: rollback
+        uses: ./.github/actions/ota-rollback
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        with:
+          channel: ${{ inputs.channel }}
+          runtime_version: ${{ steps.state.outputs.runtime }}
+          mode: ${{ inputs.mode }}
+          group_id: ${{ inputs.group_id }}
+          reason: ${{ inputs.reason }}
+          dry_run: ${{ inputs.dry_run }}
+          state_file: ${{ steps.state.outputs.file }}
+          eas_cli_version: ${{ env.EAS_CLI_VERSION }}
+
+      - name: Verify the channel after the rollback
+        if: steps.rollback.outputs.performed == 'true' && steps.rollback.outputs.new_group != ''
+        shell: bash
+        env:
+          NEW_GROUP: ${{ steps.rollback.outputs.new_group }}
+          RUNTIME: ${{ steps.state.outputs.runtime }}
+          PROBE: ${{ vars.OTA_PROBE || 'warn' }}
+        run: |
+          set -euo pipefail
+          # A minimal publish record for the republished group so the same verifier can run.
+          printf '[{"group":"%s","platform":"android","runtimeVersion":"%s","id":"unknown"},{"group":"%s","platform":"ios","runtimeVersion":"%s","id":"unknown"}]' "$NEW_GROUP" "$RUNTIME" "$NEW_GROUP" "$RUNTIME" > "$RUNNER_TEMP/rollback-publish.json"
+          node scripts/release/verify-deployment.mjs --profile ota --publish-json "$RUNNER_TEMP/rollback-publish.json" \
+            --runtime "$RUNTIME" --platforms android,ios --ota-project "$EAS_PROJECT_ID" --channel "$CHANNEL" --probe "$PROBE"
+
+      - name: Save OTA state
+        if: steps.rollback.outputs.performed == 'true'
+        shell: bash
+        run: gh release upload ota-state "${{ steps.state.outputs.file }}" --clobber

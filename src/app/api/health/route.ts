@@ -30,6 +30,11 @@ export async function GET() {
       database: dbOk ? "connected" : "error",
       dbError,
       authMode: "stateless-oauth2-pkce-cookie",
+      // Which build is serving this request (public, non-secret). Used by the post-deploy verification.
+      deployment: {
+        commit: (process.env.VERCEL_GIT_COMMIT_SHA || "").slice(0, 7) || null,
+        environment: process.env.VERCEL_ENV || null,
+      },
       legacyBetterAuthCollections: legacyAuth.collections,
       ssoIssuer: getAccountsBaseUrl(),
       encryption: {

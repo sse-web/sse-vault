@@ -1,0 +1,113 @@
+name: Verify Deployment
+
+# Checks that the LIVE web deployment is healthy and correctly protected. Runs when Vercel reports a
+# successful production deployment, on demand, and as a step of the release workflow. A failed check
+# turns this run red and opens (or updates) a GitHub issue; a deployment is never reported as
+# verified unless every required check passed.
+
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Base URL to verify (blank: repository variable WEB_BASE_URL)"
+        required: false
+        type: string
+      expect_commit:
+        description: "Commit the deployment should be serving (blank: do not check)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      base_url:
+        description: "Base URL to verify (blank: repository variable WEB_BASE_URL)"
+        required: false
+        type: string
+      expect_commit:
+        required: false
+        type: string
+      expect_apk_version:
+        description: "Version the Android updater endpoint must report"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: verify-deployment-${{ github.event.deployment.sha || inputs.expect_commit || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify live deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: >-
+      github.event_name != 'deployment_status' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.environment == (vars.VERCEL_PRODUCTION_ENVIRONMENT || 'Production'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Prefer the stable production domain: Vercel's per-deployment URLs can sit behind Deployment Protection (HTTP 401).
+      - name: Resolve target
+        id: target
+        shell: bash
+        env:
+          INPUT_URL: ${{ inputs.base_url }}
+          VAR_URL: ${{ vars.WEB_BASE_URL }}
+          EVENT_URL: ${{ github.event.deployment_status.environment_url }}
+          INPUT_COMMIT: ${{ inputs.expect_commit }}
+          EVENT_SHA: ${{ github.event.deployment.sha }}
+        run: |
+          set -euo pipefail
+          URL="${INPUT_URL:-${VAR_URL:-${EVENT_URL:-}}}"
+          if [[ -z "$URL" ]]; then
+            echo "::error::No URL to verify. Set the repository variable WEB_BASE_URL (for example https://vault.example.com)."
+            exit 1
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "commit=${INPUT_COMMIT:-${EVENT_SHA:-}}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify deployment
+        id: verify
+        env:
+          EXPECT_APK_VERSION: ${{ inputs.expect_apk_version }}
+          URL: ${{ steps.target.outputs.url }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--profile web --base-url "$URL" --retries 8 --delay 15 --json-out web-report.json)
+          [[ -z "$COMMIT" ]] || ARGS+=(--expect-commit "$COMMIT")
+          [[ -z "$EXPECT_APK_VERSION" ]] || ARGS+=(--expect-apk-version "$EXPECT_APK_VERSION")
+          node scripts/release/verify-deployment.mjs "${ARGS[@]}"
+
+      - name: Report failure as an issue
+        if: failure() && steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.target.outputs.url }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT="${COMMIT:0:7}"
+          TITLE="Deployment verification failed${SHORT:+ ($SHORT)}"
+          gh label create deployment-failure --color B60205 --description "Automated deployment verification failed" --force >/dev/null 2>&1 || true
+          BODY="The live deployment at ${URL} did not pass verification. Details: ${RUN_URL}"
+          EXISTING="$(gh issue list --state open --label deployment-failure --search "\"$TITLE\" in:title" --json number -q '.[0].number // empty')"
+          if [[ -n "$EXISTING" ]]; then
+            gh issue comment "$EXISTING" --body "Failed again. ${BODY}"
+          else
+            gh issue create --title "$TITLE" --label deployment-failure --body "$BODY"
+          fi

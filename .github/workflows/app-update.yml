@@ -41,6 +41,8 @@ concurrency:
 env:
   EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
   EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+  # Pin with the repository variable EAS_CLI_VERSION (for example 16.3.0) so a new eas-cli release cannot change a release mid-flight.
+  EAS_CLI_VERSION: ${{ vars.EAS_CLI_VERSION || 'latest' }}
 
 jobs:
   classify:
@@ -49,6 +51,8 @@ jobs:
     outputs:
       type: ${{ steps.classify.outputs.type }}
       reasons: ${{ steps.classify.outputs.reasons }}
+      ios_enabled: ${{ steps.ios.outputs.enabled }}
+      ios_reason: ${{ steps.ios.outputs.reason }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,13 +81,66 @@ jobs:
           fi
           echo "Detected update type: $(grep '^type=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-)"
 
+      # The iOS binary is built by EAS on Apple hardware and needs Expo credentials. If they are not
+      # configured the iOS job is skipped ON PURPOSE and the release says so; it never fails halfway.
+      - name: Detect iOS build prerequisites
+        id: ios
+        shell: bash
+        env:
+          IOS_BUILD_ENABLED: ${{ vars.IOS_BUILD_ENABLED }}
+        run: |
+          set -euo pipefail
+          enabled=true; reason="EAS credentials and mobile/eas.json are present"
+          if [[ "${IOS_BUILD_ENABLED:-}" == "false" ]]; then
+            enabled=false; reason="disabled by the repository variable IOS_BUILD_ENABLED=false"
+          elif [[ -z "${EXPO_TOKEN:-}" ]]; then
+            enabled=false; reason="the EXPO_TOKEN secret is not configured"
+          elif [[ -z "${EAS_PROJECT_ID:-}" ]]; then
+            enabled=false; reason="EAS_PROJECT_ID is not configured"
+          elif [[ ! -f mobile/eas.json ]]; then
+            enabled=false; reason="mobile/eas.json is missing"
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          [[ "$enabled" == "true" ]] || echo "::warning::iOS build will be skipped: $reason"
+
+  verify_web:
+    name: Verify web build (typecheck, lint, tests, production build)
+    needs: classify
+    if: needs.classify.outputs.type != 'NO_CHANGE'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-web.yml
+
+  no_change:
+    name: Nothing to release
+    runs-on: ubuntu-latest
+    needs: classify
+    if: needs.classify.outputs.type == 'NO_CHANGE'
+    steps:
+      - name: Explain
+        env:
+          REASONS: ${{ needs.classify.outputs.reasons }}
+        run: |
+          {
+            echo "### Nothing to release"
+            echo "The classifier found no change that needs an OTA update or a new binary:"
+            echo ""
+            echo "$REASONS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   ota_update:
     name: Publish OTA update
     runs-on: ubuntu-latest
-    needs: classify
+    needs: [classify, verify_web]
     if: needs.classify.outputs.type == 'OTA'
+    timeout-minutes: 45
+    # Shared with the OTA Rollback workflow so a publish and a rollback never run at the same time.
+    concurrency:
+      group: sse-vault-ota-${{ inputs.channel || 'production' }}
+      cancel-in-progress: false
     env:
-      OTA_CHANNEL: ${{ inputs.channel }}
+      OTA_CHANNEL: ${{ inputs.channel || 'production' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -107,9 +164,9 @@ jobs:
           npm install --no-audit --no-fund expo-font@~13.0.4 expo-asset@~11.0.5 expo-constants@~17.0.8 expo-file-system@~18.0.12 expo-keep-awake@~14.0.3 expo-application@~6.0.2 expo-document-picker@~13.0.3 expo-sharing@~13.0.1 expo-camera@~16.0.18 expo-image-picker@~16.0.6 @expo/vector-icons@~14.0.4
           npx expo install expo-updates expo-blur
 
-      - name: Type-check (warnings only)
+      - name: Type-check mobile (blocking when MOBILE_TYPECHECK_REQUIRED=true)
         working-directory: mobile
-        continue-on-error: true
+        continue-on-error: ${{ vars.MOBILE_TYPECHECK_REQUIRED != 'true' }}
         run: npx tsc --noEmit
 
       - name: Configure OTA
@@ -127,7 +184,13 @@ jobs:
         working-directory: mobile
         env:
           MESSAGE: "v${{ steps.version.outputs.version }} (runtime ${{ steps.version.outputs.runtime }})"
-        run: npx --yes eas-cli@latest update --channel "$OTA_CHANNEL" --message "$MESSAGE" --non-interactive
+        run: |
+          set -euo pipefail
+          npx --yes "eas-cli@${EAS_CLI_VERSION}" update --channel "$OTA_CHANNEL" --message "$MESSAGE" --non-interactive --json | tee eas-update.json
+
+      - name: Read the published update group
+        id: group
+        run: node scripts/release/parse-eas-update.mjs mobile/eas-update.json --github-output
 
       - name: Prepare OTA release notes
         id: notes
@@ -152,6 +215,128 @@ jobs:
           if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
           echo "generate=$GEN" >> "$GITHUB_OUTPUT"
 
+      - name: Load OTA version history
+        id: state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STATE="$RUNNER_TEMP/ota-state-$OTA_CHANNEL.json"
+          if ! gh release view ota-state >/dev/null 2>&1; then
+            gh release create ota-state --prerelease --target "$GITHUB_SHA" \
+              --title "OTA state (machine managed)" \
+              --notes "Version history used by the OTA rollback tooling. Managed by the release workflow; do not edit or delete."
+          fi
+          gh release download ota-state --pattern "ota-state-$OTA_CHANNEL.json" --dir "$RUNNER_TEMP" --clobber 2>/dev/null || true
+          echo "file=$STATE" >> "$GITHUB_OUTPUT"
+
+      - name: Record the published update
+        shell: bash
+        env:
+          STATE: ${{ steps.state.outputs.file }}
+          GROUP: ${{ steps.group.outputs.group_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RUNTIME: ${{ steps.version.outputs.runtime }}
+          PLATFORMS: ${{ steps.group.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          node scripts/release/ota-state.mjs record --state "$STATE" --channel "$OTA_CHANNEL" \
+            --group "$GROUP" --version "$VERSION" --runtime "$RUNTIME" --commit "$GITHUB_SHA" --platforms "$PLATFORMS"
+
+      - name: Verify the update is available
+        id: verify_ota
+        continue-on-error: true
+        working-directory: mobile
+        shell: bash
+        env:
+          GROUP: ${{ steps.group.outputs.group_id }}
+          RUNTIME: ${{ steps.version.outputs.runtime }}
+          UPDATE_IDS: ${{ steps.group.outputs.update_ids }}
+          OTA_PLATFORMS: ${{ vars.OTA_PLATFORMS || 'android,ios' }}
+          OTA_PROBE: ${{ vars.OTA_PROBE || 'warn' }}
+        run: |
+          set -euo pipefail
+          npx --yes "eas-cli@${EAS_CLI_VERSION}" update:view "$GROUP" --json --non-interactive > eas-view.json 2> eas-view.err \
+            || echo "::warning::'eas update:view' failed; verifying from the publish record only."
+          ARGS=(--profile ota --publish-json eas-update.json --runtime "$RUNTIME" --platforms "$OTA_PLATFORMS"
+                --ota-project "$EAS_PROJECT_ID" --channel "$OTA_CHANNEL" --update-ids "$UPDATE_IDS" --probe "$OTA_PROBE"
+                --retries 6 --delay 10)
+          if [[ -s eas-view.json ]]; then ARGS+=(--view-json eas-view.json); fi
+          node ../scripts/release/verify-deployment.mjs "${ARGS[@]}"
+
+      - name: Record the verification result
+        if: always() && steps.group.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.state.outputs.file }}
+          GROUP: ${{ steps.group.outputs.group_id }}
+          VERIFY: ${{ steps.verify_ota.outcome }}
+        run: |
+          set -euo pipefail
+          STATUS=failed
+          [[ "$VERIFY" == "success" ]] && STATUS=verified
+          node scripts/release/ota-state.mjs mark --state "$STATE" --channel "$OTA_CHANNEL" --group "$GROUP" --status "$STATUS" --note "run ${GITHUB_RUN_ID}"
+          gh release upload ota-state "$STATE" --clobber
+
+      - name: Automatic rollback to the last verified update
+        id: auto_rollback
+        if: steps.verify_ota.outcome == 'failure' && vars.OTA_AUTO_ROLLBACK == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/ota-rollback
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        with:
+          channel: ${{ env.OTA_CHANNEL }}
+          runtime_version: ${{ steps.version.outputs.runtime }}
+          mode: previous-good
+          reason: automatic rollback, verification of ${{ steps.group.outputs.group_id }} failed
+          state_file: ${{ steps.state.outputs.file }}
+          eas_cli_version: ${{ env.EAS_CLI_VERSION }}
+
+      - name: Save OTA version history after the rollback
+        if: steps.auto_rollback.outputs.performed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.state.outputs.file }}
+        run: gh release upload ota-state "$STATE" --clobber
+
+      - name: Fail the job when verification failed
+        if: steps.verify_ota.outcome == 'failure'
+        env:
+          GROUP: ${{ steps.group.outputs.group_id }}
+          ROLLED_BACK: ${{ steps.auto_rollback.outputs.performed }}
+        run: |
+          {
+            echo "### ❌ OTA update NOT verified"
+            echo "Update group \`$GROUP\` failed verification (see the step above)."
+            if [[ "$ROLLED_BACK" == "true" ]]; then echo "The channel was rolled back automatically to the last verified update."; else echo "The channel still serves this update. Run **OTA Rollback** if it is bad."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::OTA update $GROUP failed verification."
+          exit 1
+
+      - name: Generate OTA release manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RUNTIME: ${{ steps.version.outputs.runtime }}
+          GROUP: ${{ steps.group.outputs.group_id }}
+          PLATFORMS: ${{ steps.group.outputs.platforms }}
+          UPDATE_IDS: ${{ steps.group.outputs.update_ids }}
+        run: |
+          set -euo pipefail
+          node scripts/release/release-manifest.mjs generate-ota --version "$VERSION" --channel "$OTA_CHANNEL" \
+            --runtime "$RUNTIME" --group "$GROUP" --platforms "$PLATFORMS" --update-ids "$UPDATE_IDS" \
+            --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --tag "ota-v${VERSION}-${GITHUB_RUN_NUMBER}" \
+            --policy release-policy.json --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --out release-manifest.json
+          {
+            echo "### ✅ OTA update verified"
+            echo "- Version \`$VERSION\` · runtime \`$RUNTIME\` · channel \`$OTA_CHANNEL\`"
+            echo "- Update group \`$GROUP\` (platforms: $PLATFORMS)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Record OTA update (prerelease; does not replace native latest)
         uses: softprops/action-gh-release@v2
         with:
@@ -161,13 +346,15 @@ jobs:
           make_latest: false
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
+          files: release-manifest.json
 
 
   android_build:
     name: Build Android APK
     runs-on: ubuntu-latest
-    needs: classify
+    needs: [classify, verify_web]
     if: needs.classify.outputs.type == 'NATIVE'
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
     env:
@@ -217,9 +404,9 @@ jobs:
           echo "Packages using the SDK 53+ gradle plugin (should be none):"
           grep -l "expo-module-gradle-plugin" node_modules/*/android/build.gradle || true
 
-      - name: Type-check (warnings only)
+      - name: Type-check mobile (blocking when MOBILE_TYPECHECK_REQUIRED=true)
         working-directory: mobile
-        continue-on-error: true
+        continue-on-error: ${{ vars.MOBILE_TYPECHECK_REQUIRED != 'true' }}
         run: npx tsc --noEmit
 
       - name: Configure OTA metadata for native binary
@@ -289,6 +476,33 @@ jobs:
           mkdir -p release-output
           cp android/app/build/outputs/apk/release/app-release.apk "release-output/SSE-Vault-${VERSION_NAME}.apk"
 
+      - name: Verify the APK (structure, signature, identity)
+        working-directory: mobile
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="release-output/SSE-Vault-${VERSION_NAME}.apk"
+          node ../scripts/release/verify-artifact.mjs --file "$APK" --kind apk --min-size 5000000 --expect-name "SSE-Vault-${VERSION_NAME}.apk"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          # Fails if the APK is unsigned, corrupted, or its signature does not verify.
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner.txt"
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package:" | tee "$RUNNER_TEMP/badging.txt"
+          grep -q "versionName='${VERSION_NAME}'" "$RUNNER_TEMP/badging.txt" || { echo "::error::The APK's versionName is not ${VERSION_NAME}."; exit 1; }
+          PKG="$(node -p "require('./app.json').expo.android.package")"
+          grep -q "name='${PKG}'" "$RUNNER_TEMP/badging.txt" || { echo "::error::The APK's package is not ${PKG}."; exit 1; }
+          # Optional key-continuity check: an update signed with a different key cannot be installed over the old app.
+          if [[ -n "${EXPECTED_CERT_SHA256:-}" ]]; then
+            WANT="$(echo "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')"
+            GOT="$(grep -i 'certificate SHA-256 digest' "$RUNNER_TEMP/apksigner.txt" | head -1 | awk '{print $NF}' | tr 'A-F' 'a-f')"
+            [[ "$GOT" == "$WANT" ]] || { echo "::error::APK is signed with a different key than ANDROID_CERT_SHA256 (got ${GOT:-none})."; exit 1; }
+            echo "Signing certificate matches ANDROID_CERT_SHA256."
+          else
+            echo "::notice::Set the repository variable ANDROID_CERT_SHA256 to also verify key continuity."
+          fi
+
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -300,8 +514,9 @@ jobs:
   ios_build:
     name: Build iOS IPA
     runs-on: ubuntu-latest
-    needs: android_build
-    if: needs.android_build.result == 'success'
+    needs: [classify, android_build]
+    if: needs.android_build.result == 'success' && needs.classify.outputs.ios_enabled == 'true'
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -329,7 +544,7 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
-        run: npx --yes eas-cli@latest build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ needs.android_build.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
+        run: npx --yes "eas-cli@${EAS_CLI_VERSION}" build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ needs.android_build.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
 
       - name: Download IPA from completed EAS build
         working-directory: mobile
@@ -339,7 +554,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx --yes eas-cli@latest build:list --platform ios --status finished --limit 10 --git-commit-hash "$GITHUB_SHA" --json --non-interactive > "$RUNNER_TEMP/eas-ios-builds.json"
+          npx --yes "eas-cli@${EAS_CLI_VERSION}" build:list --platform ios --status finished --limit 10 --git-commit-hash "$GITHUB_SHA" --json --non-interactive > "$RUNNER_TEMP/eas-ios-builds.json"
           IOS_BUILD_ID="$(node -e '
             const fs = require("fs");
             const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -348,11 +563,17 @@ jobs:
             if (!build?.id) throw new Error("No completed iOS EAS build found for this commit.");
             process.stdout.write(build.id);
           ' "$RUNNER_TEMP/eas-ios-builds.json")"
-          npx --yes eas-cli@latest build:download --build-id "$IOS_BUILD_ID" --non-interactive
+          npx --yes "eas-cli@${EAS_CLI_VERSION}" build:download --build-id "$IOS_BUILD_ID" --non-interactive
           IPA_PATH="$(find . -maxdepth 3 -type f -name '*.ipa' -print -quit)"
           [[ -n "$IPA_PATH" ]] || { echo "::error::No IPA file was downloaded."; exit 1; }
           mkdir -p release-output
           cp "$IPA_PATH" "release-output/SSE-Vault-${VERSION_NAME}.ipa"
+
+      - name: Verify the IPA
+        working-directory: mobile
+        env:
+          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+        run: node ../scripts/release/verify-artifact.mjs --file "release-output/SSE-Vault-${VERSION_NAME}.ipa" --kind ipa --min-size 5000000
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
@@ -365,10 +586,21 @@ jobs:
   publish_release:
     name: Publish combined Android + iOS release
     runs-on: ubuntu-latest
-    needs: [android_build, ios_build]
-    if: needs.android_build.result == 'success' && needs.ios_build.result == 'success'
+    needs: [classify, android_build, ios_build]
+    # Android must have succeeded. iOS must have succeeded too, unless it was skipped on purpose
+    # because its prerequisites are not configured (never because it failed).
+    if: >-
+      always() &&
+      needs.android_build.result == 'success' &&
+      (needs.ios_build.result == 'success' ||
+       (needs.ios_build.result == 'skipped' && needs.classify.outputs.ios_enabled != 'true'))
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      url: ${{ steps.release.outputs.url }}
+      version: ${{ needs.android_build.outputs.version }}
+      has_ios: ${{ steps.meta.outputs.has_ios }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -387,6 +619,7 @@ jobs:
           path: release-output
 
       - name: Download iOS IPA
+        if: needs.ios_build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SSE-Vault-iOS-${{ github.run_number }}
@@ -415,23 +648,197 @@ jobs:
           if [[ "$HAVE" == true ]]; then echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"; else echo "body_path=" >> "$GITHUB_OUTPUT"; fi
           echo "generate=$GEN" >> "$GITHUB_OUTPUT"
 
-      - name: Verify both release files exist
+      - name: Verify release files
+        id: meta
+        shell: bash
         env:
           VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          IOS_RESULT: ${{ needs.ios_build.result }}
         run: |
           set -euo pipefail
           test -s "release-output/SSE-Vault-${VERSION_NAME}.apk"
-          test -s "release-output/SSE-Vault-${VERSION_NAME}.ipa"
+          HAS_IOS=false
+          if [[ "$IOS_RESULT" == "success" ]]; then
+            test -s "release-output/SSE-Vault-${VERSION_NAME}.ipa"
+            HAS_IOS=true
+          fi
+          echo "has_ios=$HAS_IOS" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub release with Android APK and iOS IPA
+      - name: Finalize release notes
+        id: final_notes
+        shell: bash
+        env:
+          BODY_PATH: ${{ steps.notes.outputs.body_path }}
+          HAS_IOS: ${{ steps.meta.outputs.has_ios }}
+          IOS_REASON: ${{ needs.classify.outputs.ios_reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_IOS" == "true" ]]; then
+            echo "body_path=$BODY_PATH" >> "$GITHUB_OUTPUT"
+          else
+            {
+              if [[ -n "$BODY_PATH" && -f "$BODY_PATH" ]]; then cat "$BODY_PATH"; echo; fi
+              echo "> **iOS build not included:** ${IOS_REASON}. This release contains the Android APK only."
+            } > release-notes-final.md
+            echo "::warning::Publishing WITHOUT an iOS build: ${IOS_REASON}"
+            echo "body_path=release-notes-final.md" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate and verify the release manifest and checksums
+        shell: bash
+        env:
+          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          HAS_IOS: ${{ steps.meta.outputs.has_ios }}
+          CHANNEL: ${{ inputs.channel || 'production' }}
+        run: |
+          set -euo pipefail
+          RUNTIME="$(node -p "require('./mobile/app.json').expo.runtimeVersion")"
+          OUT="release-output"
+          ARGS=(generate --version "$VERSION_NAME" --tag "v${VERSION_NAME}" --channel "$CHANNEL"
+                --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --policy release-policy.json
+                --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+                --artifact "android:apk:$OUT/SSE-Vault-${VERSION_NAME}.apk:$RUNTIME"
+                --out "$OUT/release-manifest.json")
+          if [[ "$HAS_IOS" == "true" ]]; then ARGS+=(--artifact "ios:ipa:$OUT/SSE-Vault-${VERSION_NAME}.ipa:$RUNTIME"); fi
+          if [[ -f release-notes.md ]]; then ARGS+=(--notes-file release-notes.md); fi
+          node scripts/release/release-manifest.mjs "${ARGS[@]}"
+          node scripts/release/release-manifest.mjs checksums --manifest "$OUT/release-manifest.json" --out "$OUT/SHA256SUMS.txt"
+          node scripts/release/release-manifest.mjs verify --manifest "$OUT/release-manifest.json" --dir "$OUT"
+          cat "$OUT/SHA256SUMS.txt"
+
+      - name: Publish GitHub release (APK, IPA when built, manifest, checksums)
+        id: release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.android_build.outputs.version }}
           name: SSE Vault ${{ needs.android_build.outputs.version }}
-          files: |
-            release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.apk
-            release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.ipa
+          files: release-output/*
           fail_on_unmatched_files: true
-          body_path: ${{ steps.notes.outputs.body_path }}
+          body_path: ${{ steps.final_notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
           make_latest: true
+
+  verify_release:
+    name: Verify published release and deployment
+    runs-on: ubuntu-latest
+    needs: [classify, android_build, publish_release]
+    if: needs.publish_release.result == 'success'
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.publish_release.outputs.tag }}
+      VERSION: ${{ needs.publish_release.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify the release assets against the manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern release-manifest.json --dir "$RUNNER_TEMP" --clobber
+          node scripts/release/verify-deployment.mjs --profile release --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
+            --manifest "$RUNNER_TEMP/release-manifest.json" --retries 3 --delay 10
+
+      - name: Verify the live web deployment and update endpoint
+        if: vars.WEB_BASE_URL != ''
+        shell: bash
+        env:
+          WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
+        run: |
+          set -euo pipefail
+          node scripts/release/verify-deployment.mjs --profile web --base-url "$WEB_BASE_URL" --expect-apk-version "$VERSION" --retries 8 --delay 15
+
+      - name: Note that the web deployment was not checked
+        if: vars.WEB_BASE_URL == ''
+        run: |
+          echo "::notice::Repository variable WEB_BASE_URL is not set, so the live web deployment was NOT verified by this run."
+          echo "ℹ️ Live web deployment not verified: set the repository variable \`WEB_BASE_URL\`." >> "$GITHUB_STEP_SUMMARY"
+
+  notify_release:
+    name: Announce release
+    runs-on: ubuntu-latest
+    needs: [publish_release, verify_release]
+    if: needs.verify_release.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Announce (once per release; failures never fail the release)
+        continue-on-error: true
+        uses: ./.github/actions/notify-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_WEBHOOK_URL: ${{ secrets.RELEASE_WEBHOOK_URL }}
+        with:
+          tag: ${{ needs.publish_release.outputs.tag }}
+          repo: ${{ github.repository }}
+
+  pipeline_status:
+    name: Pipeline result
+    runs-on: ubuntu-latest
+    needs: [classify, verify_web, no_change, ota_update, android_build, ios_build, publish_release, verify_release, notify_release]
+    if: always()
+    steps:
+      # One honest verdict. A skipped job is fine only where the classification says it should be skipped.
+      - name: Evaluate
+        shell: bash
+        env:
+          TYPE: ${{ needs.classify.outputs.type }}
+          IOS_ENABLED: ${{ needs.classify.outputs.ios_enabled }}
+          R_CLASSIFY: ${{ needs.classify.result }}
+          R_VERIFY_WEB: ${{ needs.verify_web.result }}
+          R_OTA: ${{ needs.ota_update.result }}
+          R_ANDROID: ${{ needs.android_build.result }}
+          R_IOS: ${{ needs.ios_build.result }}
+          R_PUBLISH: ${{ needs.publish_release.result }}
+          R_VERIFY_RELEASE: ${{ needs.verify_release.result }}
+          R_NOTIFY: ${{ needs.notify_release.result }}
+        run: |
+          set -uo pipefail
+          bad=()
+          want() { # want <label> <result> <expected: success|skipped-ok>
+            local label="$1" result="$2"
+            if [[ "$result" != "success" ]]; then bad+=("$label=$result"); fi
+          }
+          want classify "$R_CLASSIFY"
+          case "$TYPE" in
+            OTA)
+              want verify_web "$R_VERIFY_WEB"; want ota_update "$R_OTA" ;;
+            NATIVE)
+              want verify_web "$R_VERIFY_WEB"; want android_build "$R_ANDROID"
+              if [[ "$IOS_ENABLED" == "true" ]]; then want ios_build "$R_IOS"; fi
+              want publish_release "$R_PUBLISH"; want verify_release "$R_VERIFY_RELEASE" ;;
+            NO_CHANGE) ;;
+            *) bad+=("classification=${TYPE:-missing}") ;;
+          esac
+          {
+            echo "### Pipeline result (${TYPE:-unknown})"
+            echo "| Job | Result |"
+            echo "|---|---|"
+            for kv in "verify_web=$R_VERIFY_WEB" "ota_update=$R_OTA" "android_build=$R_ANDROID" "ios_build=$R_IOS" "publish_release=$R_PUBLISH" "verify_release=$R_VERIFY_RELEASE" "notify_release=$R_NOTIFY"; do
+              echo "| ${kv%%=*} | ${kv#*=} |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#bad[@]} )); then
+            echo "::error::Pipeline NOT successful: ${bad[*]}"
+            echo "**❌ Not successful:** ${bad[*]}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "**✅ Everything required for this ${TYPE} run succeeded and was verified.**" >> "$GITHUB_STEP_SUMMARY"
