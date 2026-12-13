@@ -2,6 +2,7 @@
   "expo": {
     "name": "SSE Vault",
     "slug": "sse-vault",
+    "owner": "sse-developers",
     "scheme": "ssevault",
     "version": "3.0.0",
     "orientation": "default",
