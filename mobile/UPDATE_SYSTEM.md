@@ -18,6 +18,14 @@ Two kinds of releases reach the Android app:
 - `expo.runtimeVersion` in `mobile/app.json`: the **native compatibility version**. Bump it **only** when a release needs a new APK, and set it to that APK's version. An OTA bundle is only delivered to APKs with the same runtimeVersion.
 - The classifier fails the build (`--strict`) if native files changed but `runtimeVersion` was not bumped.
 
+### v3.0.0 major native release
+
+- The web, mobile, and desktop package versions are aligned to `3.0.0`.
+- `mobile/app.json` uses `expo.version: 3.0.0` and `expo.runtimeVersion: 3.0.0`.
+- This release changes native/mobile capabilities, so it requires a new native Android/iOS build; it must not be delivered as an OTA-only update to binaries running the `2.6.0` runtime.
+- Android's configured version code is `30000` (the current GitHub Actions APK workflow assigns its final CI version code during the build). iOS uses build number `30000`.
+- Install the v3.0.0 native build before receiving OTA updates published for runtime `3.0.0`.
+
 ## Release steps
 
 1. Add a section to the top of `CHANGELOG.md` (`## [x.y.z] - YYYY-MM-DD`, with `### Added/Changed/Fixed/Security` bullets).

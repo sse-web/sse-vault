@@ -13,9 +13,78 @@ export interface ChangelogEntry {
   sections: ChangelogSection[];
 }
 
-export const LATEST_VERSION = "2.6.2";
+export const LATEST_VERSION = "3.0.0";
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    "version": "3.0.0",
+    "date": "2026-12-13",
+    "summary": "A major SSE Vault update focused on stronger account protection, a more capable vault, expanded device support and a more reliable update and release experience.",
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "**Advanced Security Dashboard**: review your security score, password strength, reused or weak passwords, available account-protection options, security activity and recommended actions.",
+          "**Breach monitoring**: check for potentially exposed passwords using a privacy-preserving approach, review affected entries and get guidance on what to update.",
+          "**Phishing protection**: receive warnings about suspicious saved website addresses, lookalike domains and potentially misleading links before opening them.",
+          "**Device management**: view registered devices and session activity, revoke an individual device session, or sign out other sessions while keeping the current session active.",
+          "**Passkey management**: view available passkey information and manage registered passkeys with appropriate account verification.",
+          "**Security notifications**: review important account events, manage notification preferences and track read and unread alerts.",
+          "**Digital Wallet**: organize supported payment, bank and identity-reference records alongside your other vault items, with sensitive information protected and masked by default.",
+          "**Secure Notes improvements**: organize notes with structured content, categories, tags, favorites and archive options.",
+          "**Custom folders and tags**: organize different vault item types, move entries between folders and filter your vault by tags.",
+          "**Secure sharing**: share selected vault entries through controlled links with encryption, access restrictions, expiry and revocation support.",
+          "**Android Autofill improvements**: improve login detection, website and app matching, account selection and protected credential retrieval.",
+          "**iOS Password AutoFill support**: add the native integration and platform configuration needed for supported iOS Password AutoFill workflows.",
+          "**Advanced device sync**: improve sync status, retry handling, offline behavior and conflict handling across supported devices.",
+          "**Desktop application**: add a desktop experience targeting Windows and macOS, with Linux support where practical, using the existing vault services.",
+          "**Release manifest and verification**: add versioned release information and checks for published builds, manifests and artifact integrity."
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Security-sensitive actions use stronger authorization and validation, with reauthentication where appropriate.",
+          "Vault organization, search and navigation are expanded to support additional item types and workflows.",
+          "Device and session handling is designed to work across supported web and native clients.",
+          "Backup import and restoration receive additional format, compatibility and integrity checks before existing vault data is changed.",
+          "The release workflow separates OTA-compatible updates from changes that require native application builds.",
+          "Build and release automation is expanded to validate application code and release artifacts before publication."
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Improve handling and user feedback for invalid backup files, incorrect passphrases and incomplete imports.",
+          "Improve error, loading, empty and offline states across the expanded vault and device workflows.",
+          "Improve handling of expired or revoked sessions during protected actions and synchronization.",
+          "Add safeguards intended to prevent duplicate security notifications and duplicate release publication.",
+          "Improve update failure reporting and rollback status where the platform's update mechanism supports it."
+        ]
+      },
+      {
+        "title": "Security",
+        "items": [
+          "Breach checks are designed not to send plaintext passwords to third-party breach-checking services.",
+          "Sensitive wallet and shared-vault data must remain encrypted and must not be exposed in URLs, logs or analytics.",
+          "Device revocation and sharing expiry/revocation are enforced server-side rather than relying only on interface state.",
+          "Backup restoration validates input before applying changes to existing vault data.",
+          "Desktop session data uses operating-system secure storage where supported; plaintext passwords are not intended to be stored locally.",
+          "Release credentials and signing secrets are kept in protected CI/CD secrets rather than hardcoded in workflow files.",
+          "Security checks provide risk indicators and recommendations; they do not guarantee that an account or website is completely safe."
+        ]
+      },
+      {
+        "title": "Platform & release notes",
+        "items": [
+          "Web and Android remain part of the existing SSE Vault experience.",
+          "iOS AutoFill and desktop packaging require their respective native configuration and platform testing.",
+          "Android/iOS native builds, Apple signing and provisioning, desktop signing, and platform-specific rollback behavior depend on the relevant build runners and credentials.",
+          "Some scheduled checks, external integrations and platform capabilities may require configuration before they are available."
+        ]
+      }
+    ]
+  },
   {
     "version": "2.6.2",
     "date": "2026-12-06",
