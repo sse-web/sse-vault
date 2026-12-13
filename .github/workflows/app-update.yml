@@ -49,8 +49,8 @@ jobs:
     name: Classify update type
     runs-on: ubuntu-latest
     outputs:
-      type: ${{ steps.classify.outputs.type }}
-      reasons: ${{ steps.classify.outputs.reasons }}
+      type: ${{ steps.resolve_type.outputs.type }}
+      reasons: ${{ steps.resolve_type.outputs.reasons }}
       ios_enabled: ${{ steps.ios.outputs.enabled }}
       ios_reason: ${{ steps.ios.outputs.reason }}
     steps:
@@ -103,6 +103,47 @@ jobs:
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           [[ "$enabled" == "true" ]] || echo "::warning::iOS build will be skipped: $reason"
+
+      # If a partial native release for the current app version already exists (for example,
+      # Android succeeded earlier while iOS failed), promote NO_CHANGE to NATIVE so re-running
+      # this workflow automatically builds only the missing platform(s).
+      - name: Resolve final update type (handle incomplete existing releases)
+        id: resolve_type
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TYPE: ${{ steps.classify.outputs.type }}
+          RAW_REASONS: ${{ steps.classify.outputs.reasons }}
+          IOS_ENABLED: ${{ steps.ios.outputs.enabled }}
+          REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          FINAL_TYPE="$RAW_TYPE"
+          FINAL_REASONS="$RAW_REASONS"
+          if [[ "$RAW_TYPE" == "NO_CHANGE" ]]; then
+            APP_VERSION="$(node -p "require('./mobile/app.json').expo.version")"
+            VERSION_NAME="${REQUESTED_VERSION_NAME:-$APP_VERSION}"
+            TAG="v${VERSION_NAME}"
+            if gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/classify-assets.txt" 2>/dev/null; then
+              HAS_ANDROID=false; HAS_IOS=false
+              if grep -Fxq "SSE-Vault-${VERSION_NAME}.apk" "$RUNNER_TEMP/classify-assets.txt"; then HAS_ANDROID=true; fi
+              if grep -Fxq "SSE-Vault-${VERSION_NAME}.ipa" "$RUNNER_TEMP/classify-assets.txt"; then HAS_IOS=true; fi
+              MISSING=()
+              if [[ "$HAS_ANDROID" != "true" ]]; then MISSING+=("Android APK"); fi
+              if [[ "$IOS_ENABLED" == "true" && "$HAS_IOS" != "true" ]]; then MISSING+=("iOS IPA"); fi
+              if (( ${#MISSING[@]} > 0 )); then
+                FINAL_TYPE="NATIVE"
+                FINAL_REASONS="Release ${TAG} already exists but is missing: ${MISSING[*]}. Rebuilding only the missing platform(s)."
+                echo "$FINAL_REASONS"
+              fi
+            fi
+          fi
+          echo "type=$FINAL_TYPE" >> "$GITHUB_OUTPUT"
+          {
+            echo "reasons<<EOF"
+            printf '%s\n' "$FINAL_REASONS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
   verify_web:
     name: Verify web build (typecheck, lint, tests, production build)
@@ -346,15 +387,84 @@ jobs:
           generate_release_notes: ${{ steps.notes.outputs.generate }}
           files: release-manifest.json
 
+  check_release:
+    name: Check existing release assets
+    runs-on: ubuntu-latest
+    needs: [classify, verify_web]
+    if: needs.classify.outputs.type == 'NATIVE'
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      release_exists: ${{ steps.check.outputs.release_exists }}
+      has_android_asset: ${{ steps.check.outputs.has_android_asset }}
+      has_ios_asset: ${{ steps.check.outputs.has_ios_asset }}
+      build_android: ${{ steps.check.outputs.build_android }}
+      build_ios: ${{ steps.check.outputs.build_ios }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate version and inspect existing GitHub release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
+          IOS_ENABLED: ${{ needs.classify.outputs.ios_enabled }}
+        run: |
+          set -euo pipefail
+          node scripts/changelog.mjs check --mobile
+          APP_VERSION="$(node -p "require('./mobile/app.json').expo.version")"
+          VERSION_NAME="${REQUESTED_VERSION_NAME:-$APP_VERSION}"
+          [[ "$VERSION_NAME" == "$APP_VERSION" ]] || { echo "Requested version $VERSION_NAME does not match mobile/app.json ($APP_VERSION). Update app.json and CHANGELOG.md first."; exit 1; }
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION_NAME"; exit 1; }
+          TAG="v${VERSION_NAME}"
+
+          RELEASE_EXISTS=false
+          HAS_ANDROID=false
+          HAS_IOS=false
+          if gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/release-assets.txt" 2>/dev/null; then
+            RELEASE_EXISTS=true
+            if grep -Fxq "SSE-Vault-${VERSION_NAME}.apk" "$RUNNER_TEMP/release-assets.txt"; then HAS_ANDROID=true; fi
+            if grep -Fxq "SSE-Vault-${VERSION_NAME}.ipa" "$RUNNER_TEMP/release-assets.txt"; then HAS_IOS=true; fi
+          fi
+
+          BUILD_ANDROID=true
+          if [[ "$HAS_ANDROID" == "true" ]]; then BUILD_ANDROID=false; fi
+
+          BUILD_IOS=false
+          if [[ "$IOS_ENABLED" == "true" && "$HAS_IOS" != "true" ]]; then BUILD_IOS=true; fi
+
+          {
+            echo "version=$VERSION_NAME"
+            echo "tag=$TAG"
+            echo "release_exists=$RELEASE_EXISTS"
+            echo "has_android_asset=$HAS_ANDROID"
+            echo "has_ios_asset=$HAS_IOS"
+            echo "build_android=$BUILD_ANDROID"
+            echo "build_ios=$BUILD_IOS"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Release asset plan (\`${TAG}\`)"
+            echo "- Release exists: \`${RELEASE_EXISTS}\`"
+            echo "- Android APK on release: \`${HAS_ANDROID}\` → build Android: \`${BUILD_ANDROID}\`"
+            echo "- iOS IPA on release: \`${HAS_IOS}\` (iOS enabled: \`${IOS_ENABLED}\`) → build iOS: \`${BUILD_IOS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   android_build:
     name: Build Android APK
     runs-on: ubuntu-latest
-    needs: [classify, verify_web]
-    if: needs.classify.outputs.type == 'NATIVE'
+    needs: [classify, verify_web, check_release]
+    if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_android == 'true'
     timeout-minutes: 90
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ needs.check_release.outputs.version }}
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -376,20 +486,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Validate native release version
-        id: version
-        env:
-          REQUESTED_VERSION_NAME: ${{ inputs.version_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/changelog.mjs check --mobile
-          APP_VERSION="$(node -p "require('./mobile/app.json').expo.version")"
-          VERSION_NAME="${REQUESTED_VERSION_NAME:-$APP_VERSION}"
-          [[ "$VERSION_NAME" == "$APP_VERSION" ]] || { echo "Requested version $VERSION_NAME does not match mobile/app.json ($APP_VERSION). Update app.json and CHANGELOG.md first."; exit 1; }
-          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION_NAME"; exit 1; }
-          echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Install mobile dependencies
         working-directory: mobile
@@ -420,7 +516,7 @@ jobs:
       - name: Configure Android signing and version
         working-directory: mobile
         env:
-          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -471,7 +567,7 @@ jobs:
       - name: Collect Android APK
         working-directory: mobile
         env:
-          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p release-output
@@ -480,7 +576,7 @@ jobs:
       - name: Verify the APK (structure, signature, identity)
         working-directory: mobile
         env:
-          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
           EXPECTED_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         shell: bash
         run: |
@@ -508,15 +604,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SSE-Vault-Android-${{ github.run_number }}
-          path: mobile/release-output/SSE-Vault-${{ steps.version.outputs.version }}.apk
+          path: mobile/release-output/SSE-Vault-${{ needs.check_release.outputs.version }}.apk
           if-no-files-found: error
           retention-days: 90
 
   ios_build:
     name: Build iOS IPA
     runs-on: ubuntu-latest
-    needs: [classify, android_build]
-    if: needs.android_build.result == 'success' && needs.classify.outputs.ios_enabled == 'true'
+    needs: [classify, verify_web, check_release]
+    if: needs.classify.outputs.type == 'NATIVE' && needs.classify.outputs.ios_enabled == 'true' && needs.check_release.outputs.build_ios == 'true'
     timeout-minutes: 120
     steps:
       - name: Checkout repository
@@ -538,20 +634,31 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
 
-      # This job starts only after the separate Android job has succeeded.
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      - name: Configure OTA metadata for iOS binary
+        working-directory: mobile
+        env:
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
+          OTA_CHANNEL: ${{ inputs.channel || 'production' }}
+        run: node scripts/configure-ota.mjs --require
+
+      # Runs in parallel with Android; neither build waits on the other.
       # EAS performs the actual Xcode build on its macOS cloud workers.
       - name: Build signed iOS IPA with EAS
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID || secrets.EAS_PROJECT_ID }}
-        run: npx --yes "eas-cli@${EAS_CLI_VERSION}" build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ needs.android_build.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
+        run: npx --yes "eas-cli@${EAS_CLI_VERSION}" build --platform ios --profile production --non-interactive --wait --message "SSE Vault v${{ needs.check_release.outputs.version }} / GitHub run ${GITHUB_RUN_NUMBER}"
 
       - name: Download IPA from completed EAS build
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -573,34 +680,35 @@ jobs:
       - name: Verify the IPA
         working-directory: mobile
         env:
-          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         run: node ../scripts/release/verify-artifact.mjs --file "release-output/SSE-Vault-${VERSION_NAME}.ipa" --kind ipa --min-size 5000000
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: SSE-Vault-iOS-${{ github.run_number }}
-          path: mobile/release-output/SSE-Vault-${{ needs.android_build.outputs.version }}.ipa
+          path: mobile/release-output/SSE-Vault-${{ needs.check_release.outputs.version }}.ipa
           if-no-files-found: error
           retention-days: 90
 
   publish_release:
-    name: Publish combined Android + iOS release
+    name: Publish release (Android and/or iOS)
     runs-on: ubuntu-latest
-    needs: [classify, android_build, ios_build]
-    # Android must have succeeded. iOS must have succeeded too, unless it was skipped on purpose
-    # because its prerequisites are not configured (never because it failed).
+    needs: [classify, check_release, android_build, ios_build]
+    # Runs whenever at least one platform build succeeded, even if the other failed or was skipped.
+    # If the release already exists with one platform's asset, that existing asset is preserved and merged.
     if: >-
       always() &&
-      needs.android_build.result == 'success' &&
-      (needs.ios_build.result == 'success' ||
-       (needs.ios_build.result == 'skipped' && needs.classify.outputs.ios_enabled != 'true'))
+      needs.classify.outputs.type == 'NATIVE' &&
+      needs.check_release.result == 'success' &&
+      (needs.android_build.result == 'success' || needs.ios_build.result == 'success')
     permissions:
       contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       url: ${{ steps.release.outputs.url }}
-      version: ${{ needs.android_build.outputs.version }}
+      version: ${{ needs.check_release.outputs.version }}
+      has_android: ${{ steps.meta.outputs.has_android }}
       has_ios: ${{ steps.meta.outputs.has_ios }}
     steps:
       - name: Checkout repository
@@ -613,18 +721,43 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Download Android APK
+      - name: Download newly built Android APK
+        if: needs.android_build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SSE-Vault-Android-${{ github.run_number }}
           path: release-output
 
-      - name: Download iOS IPA
+      - name: Reuse existing Android APK from release
+        if: needs.android_build.result != 'success' && needs.check_release.outputs.has_android_asset == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check_release.outputs.tag }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          gh release download "$TAG" --pattern "SSE-Vault-${VERSION_NAME}.apk" --dir release-output --clobber
+
+      - name: Download newly built iOS IPA
         if: needs.ios_build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SSE-Vault-iOS-${{ github.run_number }}
           path: release-output
+
+      - name: Reuse existing iOS IPA from release
+        if: needs.ios_build.result != 'success' && needs.check_release.outputs.has_ios_asset == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check_release.outputs.tag }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          gh release download "$TAG" --pattern "SSE-Vault-${VERSION_NAME}.ipa" --dir release-output --clobber
 
       - name: Prepare native release notes
         id: notes
@@ -632,7 +765,7 @@ jobs:
         env:
           NOTES_SOURCE: ${{ inputs.notes_source }}
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
-          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         run: |
           set -euo pipefail
           SRC="${NOTES_SOURCE:-changelog}"
@@ -653,16 +786,18 @@ jobs:
         id: meta
         shell: bash
         env:
-          VERSION_NAME: ${{ needs.android_build.outputs.version }}
-          IOS_RESULT: ${{ needs.ios_build.result }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
         run: |
           set -euo pipefail
-          test -s "release-output/SSE-Vault-${VERSION_NAME}.apk"
+          HAS_ANDROID=false
           HAS_IOS=false
-          if [[ "$IOS_RESULT" == "success" ]]; then
-            test -s "release-output/SSE-Vault-${VERSION_NAME}.ipa"
-            HAS_IOS=true
+          if [[ -s "release-output/SSE-Vault-${VERSION_NAME}.apk" ]]; then HAS_ANDROID=true; fi
+          if [[ -s "release-output/SSE-Vault-${VERSION_NAME}.ipa" ]]; then HAS_IOS=true; fi
+          if [[ "$HAS_ANDROID" != "true" && "$HAS_IOS" != "true" ]]; then
+            echo "::error::No Android APK or iOS IPA found in release-output."
+            exit 1
           fi
+          echo "has_android=$HAS_ANDROID" >> "$GITHUB_OUTPUT"
           echo "has_ios=$HAS_IOS" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -671,25 +806,41 @@ jobs:
         shell: bash
         env:
           BODY_PATH: ${{ steps.notes.outputs.body_path }}
+          HAS_ANDROID: ${{ steps.meta.outputs.has_android }}
           HAS_IOS: ${{ steps.meta.outputs.has_ios }}
+          ANDROID_RESULT: ${{ needs.android_build.result }}
+          IOS_RESULT: ${{ needs.ios_build.result }}
+          IOS_ENABLED: ${{ needs.classify.outputs.ios_enabled }}
           IOS_REASON: ${{ needs.classify.outputs.ios_reason }}
         run: |
           set -euo pipefail
-          if [[ "$HAS_IOS" == "true" ]]; then
+          if [[ "$HAS_ANDROID" == "true" && "$HAS_IOS" == "true" ]]; then
             echo "body_path=$BODY_PATH" >> "$GITHUB_OUTPUT"
           else
             {
               if [[ -n "$BODY_PATH" && -f "$BODY_PATH" ]]; then cat "$BODY_PATH"; echo; fi
-              echo "> **iOS build not included:** ${IOS_REASON}. This release contains the Android APK only."
+              if [[ "$HAS_ANDROID" != "true" ]]; then
+                echo "> **Android build not included:** Android build finished with status \`${ANDROID_RESULT}\`. Re-run the workflow to build and attach the APK."
+                echo "::warning::Publishing WITHOUT an Android APK (android_build=${ANDROID_RESULT})." >&2
+              fi
+              if [[ "$HAS_IOS" != "true" ]]; then
+                if [[ "$IOS_ENABLED" != "true" ]]; then
+                  echo "> **iOS build not included:** ${IOS_REASON}. This release contains the Android APK only."
+                  echo "::warning::Publishing WITHOUT an iOS build: ${IOS_REASON}" >&2
+                else
+                  echo "> **iOS build not included:** iOS build finished with status \`${IOS_RESULT}\`. Re-run the workflow to build and attach the IPA."
+                  echo "::warning::Publishing WITHOUT an iOS IPA (ios_build=${IOS_RESULT})." >&2
+                fi
+              fi
             } > release-notes-final.md
-            echo "::warning::Publishing WITHOUT an iOS build: ${IOS_REASON}"
             echo "body_path=release-notes-final.md" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Generate and verify the release manifest and checksums
         shell: bash
         env:
-          VERSION_NAME: ${{ needs.android_build.outputs.version }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+          HAS_ANDROID: ${{ steps.meta.outputs.has_android }}
           HAS_IOS: ${{ steps.meta.outputs.has_ios }}
           CHANNEL: ${{ inputs.channel || 'production' }}
         run: |
@@ -699,8 +850,8 @@ jobs:
           ARGS=(generate --version "$VERSION_NAME" --tag "v${VERSION_NAME}" --channel "$CHANNEL"
                 --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --policy release-policy.json
                 --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-                --artifact "android:apk:$OUT/SSE-Vault-${VERSION_NAME}.apk:$RUNTIME"
                 --out "$OUT/release-manifest.json")
+          if [[ "$HAS_ANDROID" == "true" ]]; then ARGS+=(--artifact "android:apk:$OUT/SSE-Vault-${VERSION_NAME}.apk:$RUNTIME"); fi
           if [[ "$HAS_IOS" == "true" ]]; then ARGS+=(--artifact "ios:ipa:$OUT/SSE-Vault-${VERSION_NAME}.ipa:$RUNTIME"); fi
           if [[ -f release-notes.md ]]; then ARGS+=(--notes-file release-notes.md); fi
           node scripts/release/release-manifest.mjs "${ARGS[@]}"
@@ -712,8 +863,8 @@ jobs:
         id: release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.android_build.outputs.version }}
-          name: SSE Vault ${{ needs.android_build.outputs.version }}
+          tag_name: v${{ needs.check_release.outputs.version }}
+          name: SSE Vault ${{ needs.check_release.outputs.version }}
           files: release-output/*
           fail_on_unmatched_files: true
           body_path: ${{ steps.final_notes.outputs.body_path }}
@@ -723,7 +874,7 @@ jobs:
   verify_release:
     name: Verify published release and deployment
     runs-on: ubuntu-latest
-    needs: [classify, android_build, publish_release]
+    needs: [classify, publish_release]
     if: needs.publish_release.result == 'success'
     timeout-minutes: 40
     permissions:
@@ -733,6 +884,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       TAG: ${{ needs.publish_release.outputs.tag }}
       VERSION: ${{ needs.publish_release.outputs.version }}
+      HAS_ANDROID: ${{ needs.publish_release.outputs.has_android }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -763,7 +915,13 @@ jobs:
           WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
         run: |
           set -euo pipefail
-          node scripts/release/verify-deployment.mjs --profile web --base-url "$WEB_BASE_URL" --expect-apk-version "$VERSION" --retries 8 --delay 15
+          ARGS=(--profile web --base-url "$WEB_BASE_URL" --retries 8 --delay 15)
+          if [[ "$HAS_ANDROID" == "true" ]]; then
+            ARGS+=(--expect-apk-version "$VERSION")
+          else
+            echo "::notice::Release $TAG does not include an Android APK yet; skipping --expect-apk-version check."
+          fi
+          node scripts/release/verify-deployment.mjs "${ARGS[@]}"
 
   notify_release:
     name: Announce release
@@ -794,18 +952,21 @@ jobs:
   pipeline_status:
     name: Pipeline result
     runs-on: ubuntu-latest
-    needs: [classify, verify_web, no_change, ota_update, android_build, ios_build, publish_release, verify_release, notify_release]
+    needs: [classify, verify_web, no_change, ota_update, check_release, android_build, ios_build, publish_release, verify_release, notify_release]
     if: always()
     steps:
-      # One honest verdict. A skipped job is fine only where the classification says it should be skipped.
+      # One honest verdict. A skipped job is fine when the classification or release asset check skipped it.
       - name: Evaluate
         shell: bash
         env:
           TYPE: ${{ needs.classify.outputs.type }}
-          IOS_ENABLED: ${{ needs.classify.outputs.ios_enabled }}
+          BUILD_ANDROID: ${{ needs.check_release.outputs.build_android }}
+          BUILD_IOS: ${{ needs.check_release.outputs.build_ios }}
+          RELEASE_TAG: ${{ needs.check_release.outputs.tag }}
           R_CLASSIFY: ${{ needs.classify.result }}
           R_VERIFY_WEB: ${{ needs.verify_web.result }}
           R_OTA: ${{ needs.ota_update.result }}
+          R_CHECK_RELEASE: ${{ needs.check_release.result }}
           R_ANDROID: ${{ needs.android_build.result }}
           R_IOS: ${{ needs.ios_build.result }}
           R_PUBLISH: ${{ needs.publish_release.result }}
@@ -814,7 +975,7 @@ jobs:
         run: |
           set -uo pipefail
           bad=()
-          want() { # want <label> <result> <expected: success|skipped-ok>
+          want() { # want <label> <result>
             local label="$1" result="$2"
             if [[ "$result" != "success" ]]; then bad+=("$label=$result"); fi
           }
@@ -823,9 +984,12 @@ jobs:
             OTA)
               want verify_web "$R_VERIFY_WEB"; want ota_update "$R_OTA" ;;
             NATIVE)
-              want verify_web "$R_VERIFY_WEB"; want android_build "$R_ANDROID"
-              if [[ "$IOS_ENABLED" == "true" ]]; then want ios_build "$R_IOS"; fi
-              want publish_release "$R_PUBLISH"; want verify_release "$R_VERIFY_RELEASE" ;;
+              want verify_web "$R_VERIFY_WEB"; want check_release "$R_CHECK_RELEASE"
+              if [[ "$BUILD_ANDROID" == "true" || "$BUILD_IOS" == "true" ]]; then
+                if [[ "$BUILD_ANDROID" == "true" ]]; then want android_build "$R_ANDROID"; fi
+                if [[ "$BUILD_IOS" == "true" ]]; then want ios_build "$R_IOS"; fi
+                want publish_release "$R_PUBLISH"; want verify_release "$R_VERIFY_RELEASE"
+              fi ;;
             NO_CHANGE) ;;
             *) bad+=("classification=${TYPE:-missing}") ;;
           esac
@@ -833,13 +997,22 @@ jobs:
             echo "### Pipeline result (${TYPE:-unknown})"
             echo "| Job | Result |"
             echo "|---|---|"
-            for kv in "verify_web=$R_VERIFY_WEB" "ota_update=$R_OTA" "android_build=$R_ANDROID" "ios_build=$R_IOS" "publish_release=$R_PUBLISH" "verify_release=$R_VERIFY_RELEASE" "notify_release=$R_NOTIFY"; do
+            for kv in "verify_web=$R_VERIFY_WEB" "ota_update=$R_OTA" "check_release=$R_CHECK_RELEASE" "android_build=$R_ANDROID" "ios_build=$R_IOS" "publish_release=$R_PUBLISH" "verify_release=$R_VERIFY_RELEASE" "notify_release=$R_NOTIFY"; do
               echo "| ${kv%%=*} | ${kv#*=} |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
           if (( ${#bad[@]} )); then
-            echo "::error::Pipeline NOT successful: ${bad[*]}"
-            echo "**❌ Not successful:** ${bad[*]}" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$R_PUBLISH" == "success" && "$R_VERIFY_RELEASE" == "success" ]]; then
+              echo "::warning::Partial release ${RELEASE_TAG} published and verified, but some build(s) failed: ${bad[*]}"
+              echo "**⚠️ Partial release published and verified, with failures:** ${bad[*]}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Pipeline NOT successful: ${bad[*]}"
+              echo "**❌ Not successful:** ${bad[*]}" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
-          echo "**✅ Everything required for this ${TYPE} run succeeded and was verified.**" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$TYPE" == "NATIVE" && "$BUILD_ANDROID" != "true" && "$BUILD_IOS" != "true" ]]; then
+            echo "**✅ Release \`${RELEASE_TAG}\` already contains all requested artifacts; nothing new to build.**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**✅ Everything required for this ${TYPE} run succeeded and was verified.**" >> "$GITHUB_STEP_SUMMARY"
+          fi
