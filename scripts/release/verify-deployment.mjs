@@ -171,7 +171,7 @@ export function webChecks({ baseUrl, expectCommit = null, expectApkVersion = nul
     name: "/api/apk/latest responds",
     // Informational for a generic deployment probe, but mandatory when a release supplies
     // an expected version: publishing must not pass if the public updater advertises stale data.
-    required: !expectApkVersion,
+    required: Boolean(expectApkVersion),
     run: async () => {
       const r = await get("/api/apk/latest");
       if (r.status !== 200 || !r.json || !("release" in r.json)) return fail(`HTTP ${r.status}`);

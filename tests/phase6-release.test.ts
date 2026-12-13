@@ -270,9 +270,11 @@ test("release updater version mismatch is required; generic updater probe remain
   const rep = await run(D.webChecks({ baseUrl: BASE, expectApkVersion: "9.9.9", fetchImpl: fakeFetch(goodWeb()) }));
   assert.equal(rep.ok, false);
   assert.equal(rep.results.find((r: any) => r.id === "apk-latest").status, "fail");
-  const generic = await run(D.webChecks({ baseUrl: BASE, fetchImpl: fakeFetch(goodWeb()) }));
+  const generic = await run(D.webChecks({ baseUrl: BASE, fetchImpl: fakeFetch(goodWeb({ [`GET ${BASE}/api/apk/latest`]: { status: 500 } })) }));
+  assert.equal(generic.ok, true);
   assert.equal(generic.results.find((r: any) => r.id === "apk-latest").required, false);
-  assert.match(D.renderMarkdown("x", rep), /VERIFIED.*\n[\s\S]*informational warning/);
+  assert.equal(generic.results.find((r: any) => r.id === "apk-latest").status, "warn");
+  assert.match(D.renderMarkdown("x", generic), /VERIFIED.*\n[\s\S]*informational warning/);
   const bad = await run(D.webChecks({ baseUrl: BASE, fetchImpl: fakeFetch(goodWeb({ [`GET ${BASE}/api/vault`]: { status: 200 } })) }));
   assert.match(D.renderMarkdown("x", bad), /NOT VERIFIED/);
   assert.match(D.renderMarkdown("x", bad), /must not be treated as successful/);
