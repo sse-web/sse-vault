@@ -47,18 +47,19 @@ jobs:
         with:
           node-version: "22"
 
-      # package-lock.json is git-ignored in this repository, so `npm ci` would fail on a clean checkout.
+      # package-lock.json is committed; npm ci provides a reproducible clean install.
       - name: Install dependencies
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          test -f package-lock.json
+          npm ci --no-audit --no-fund
 
       - name: TypeScript check
         run: npm run typecheck
 
-      - name: Repository lint (route exports, JSON, committed secrets)
-        run: node scripts/release/lint-repo.mjs
+      - name: Lint (route exports, JSON, committed secrets)
+        run: npm run lint
 
       - name: Validate workflow files (syntax, job graph, contexts)
         shell: bash
@@ -69,16 +70,6 @@ jobs:
 
       - name: Unit tests
         run: npm test
-
-      - name: ESLint (only when the project has an ESLint config)
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ls eslint.config.* .eslintrc* >/dev/null 2>&1 && npx --no-install eslint --version >/dev/null 2>&1; then
-            npm run lint
-          else
-            echo "::notice::No ESLint configuration/dependency in this repository, so ESLint was not run. 'scripts/release/lint-repo.mjs' covers route exports, JSON validity and committed secrets."
-          fi
 
       - name: Production build
         run: npm run build

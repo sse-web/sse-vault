@@ -246,7 +246,6 @@ jobs:
 
       - name: Verify the update is available
         id: verify_ota
-        continue-on-error: true
         working-directory: mobile
         shell: bash
         env:
@@ -254,15 +253,14 @@ jobs:
           RUNTIME: ${{ steps.version.outputs.runtime }}
           UPDATE_IDS: ${{ steps.group.outputs.update_ids }}
           OTA_PLATFORMS: ${{ vars.OTA_PLATFORMS || 'android,ios' }}
-          OTA_PROBE: ${{ vars.OTA_PROBE || 'warn' }}
+          OTA_PROBE: required
         run: |
           set -euo pipefail
-          npx --yes "eas-cli@${EAS_CLI_VERSION}" update:view "$GROUP" --json --non-interactive > eas-view.json 2> eas-view.err \
-            || echo "::warning::'eas update:view' failed; verifying from the publish record only."
-          ARGS=(--profile ota --publish-json eas-update.json --runtime "$RUNTIME" --platforms "$OTA_PLATFORMS"
+          npx --yes "eas-cli@${EAS_CLI_VERSION}" update:view "$GROUP" --json --non-interactive > eas-view.json 2> eas-view.err
+          test -s eas-view.json
+          ARGS=(--profile ota --publish-json eas-update.json --view-json eas-view.json --runtime "$RUNTIME" --platforms "$OTA_PLATFORMS"
                 --ota-project "$EAS_PROJECT_ID" --channel "$OTA_CHANNEL" --update-ids "$UPDATE_IDS" --probe "$OTA_PROBE"
                 --retries 6 --delay 10)
-          if [[ -s eas-view.json ]]; then ARGS+=(--view-json eas-view.json); fi
           node ../scripts/release/verify-deployment.mjs "${ARGS[@]}"
 
       - name: Record the verification result
@@ -749,20 +747,20 @@ jobs:
           node scripts/release/verify-deployment.mjs --profile release --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
             --manifest "$RUNNER_TEMP/release-manifest.json" --retries 3 --delay 10
 
+      - name: Require production web URL
+        env:
+          WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
+        run: |
+          set -euo pipefail
+          : "${WEB_BASE_URL:?Set the WEB_BASE_URL repository variable to the production HTTPS URL before publishing releases}"
+
       - name: Verify the live web deployment and update endpoint
-        if: vars.WEB_BASE_URL != ''
         shell: bash
         env:
           WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
         run: |
           set -euo pipefail
           node scripts/release/verify-deployment.mjs --profile web --base-url "$WEB_BASE_URL" --expect-apk-version "$VERSION" --retries 8 --delay 15
-
-      - name: Note that the web deployment was not checked
-        if: vars.WEB_BASE_URL == ''
-        run: |
-          echo "::notice::Repository variable WEB_BASE_URL is not set, so the live web deployment was NOT verified by this run."
-          echo "ℹ️ Live web deployment not verified: set the repository variable \`WEB_BASE_URL\`." >> "$GITHUB_STEP_SUMMARY"
 
   notify_release:
     name: Announce release

@@ -13,7 +13,7 @@ release-notes behaviour and the way `/api/apk/latest` finds the APK are unchange
 
 ```
 verify-web.yml  (pull_request, push to main, and called by app-update.yml)
-   typecheck → repo lint → workflow validation → unit tests → (ESLint if configured) → production build
+   typecheck → repository lint → workflow validation → unit tests → production build
 
 app-update.yml  (workflow_dispatch, unchanged inputs)
    classify ──► NO_CHANGE ─► no_change (explains why nothing ran)
@@ -65,30 +65,25 @@ and key files in the tree.
 |---|---|---|
 | `EAS_PROJECT_ID` | (secret) | EAS project id |
 | `EAS_CLI_VERSION` | `latest` | **Set this to a pinned version** (for example `16.3.0`). `latest` can change a release between runs |
-| `WEB_BASE_URL` | unset | Production URL, for example `https://vault.example.com`. Enables live web verification in the release and in `deployment-verify.yml` |
+| `WEB_BASE_URL` | required for native release | Production URL, for example `https://vault.example.com`. Native release verification fails if this is unset; also used by `deployment-verify.yml` |
 | `IOS_BUILD_ENABLED` | enabled | `false` skips the iOS build on purpose |
 | `ANDROID_CERT_SHA256` | unset | SHA-256 of your release signing certificate. When set, a release signed with a *different* key fails (an APK signed with another key cannot be installed over the old app) |
 | `MOBILE_TYPECHECK_REQUIRED` | `false` | `true` makes the mobile `tsc` step blocking (it was warnings-only before; the mobile project currently has known type noise) |
 | `OTA_PLATFORMS` | `android,ios` | Platforms an OTA publish must contain |
-| `OTA_PROBE` | `warn` | `required` / `warn` / `off`: whether the check that Expo's servers actually serve the new update must pass |
 | `OTA_AUTO_ROLLBACK` | `false` | `true`: if a published OTA update fails verification, republish the last verified one automatically |
 | `VERCEL_PRODUCTION_ENVIRONMENT` | `Production` | Environment name Vercel reports for production deployments |
 
 ## 3. Build verification (what fails the pipeline)
 
-`verify-web.yml` (required before any OTA or native build): `npm run typecheck`, `scripts/release/lint-repo.mjs`, workflow validation,
-`npm test` (includes the desktop/mobile logic tests), ESLint **only if** the project has a config, `npm run build` with placeholder env vars, and a check
-that `.next/BUILD_ID` exists. Native builds add: structural APK check (zip, `AndroidManifest.xml`, `classes.dex`, size), **`apksigner verify`**,
+`verify-web.yml` (required before any OTA or native build): `npm run typecheck`, `npm run lint` (the repository's dependency-free lint gate checks Next.js route exports, key JSON files, and committed credentials/signing material), workflow validation,
+`npm test` (includes the desktop/mobile logic tests), `npm run build` with placeholder env vars, and a check
+that `.next/BUILD_ID` exists. A separate ESLint package/config is not included; the configured lint command is the repository-specific lint gate. Native builds add: structural APK check (zip, `AndroidManifest.xml`, `classes.dex`, size), **`apksigner verify`**,
 `aapt2` check of package name and `versionName`, optional signing-certificate pin (`ANDROID_CERT_SHA256`); IPA structural check
 (`Payload/*.app/Info.plist`). The release job then writes the manifest + `SHA256SUMS.txt`, **re-verifies every checksum against the files**, and only then publishes.
 
-**Linting.** The project has *no ESLint configuration or dependency* (`npm run lint` = `next lint` has nothing to run, so it cannot be a gate). ESLint is not added
-here because that needs a lockfile update that could not be done offline. In its place `scripts/release/lint-repo.mjs` enforces the things that actually broke builds:
-Next.js route files may export only handlers/config (an extra export, such as a helper, fails `next build`), key JSON files must parse, and no credentials or key files may be committed.
-To adopt ESLint later: add `eslint` + `eslint-config-next` and an `eslint.config.mjs`; the workflow starts running it automatically.
+**Linting.** `npm run lint` now runs `scripts/release/lint-repo.mjs` as a required CI gate. This is a focused repository lint, not ESLint: it checks Next.js route exports, required JSON files, credential-like strings, and signing key files. ESLint itself is not configured in this delivery because package installation was unavailable in the editing environment; no unverified dependencies were added.
 
-**Install.** `package-lock.json` is listed in `.gitignore`, so it is not in a clean checkout and `npm ci` (and `cache: npm`) cannot work. The workflows therefore use
-`npm ci` only when a lockfile exists, otherwise `npm install`. (`desktop-release.yml` used `npm ci` + `cache: npm` and would have failed on a clean checkout; fixed.) Committing the lockfile is the better long-term fix.
+**Install.** `package-lock.json` is no longer ignored and is included in this project archive. The web and desktop workflows require it and use `npm ci` for reproducible clean installs. Commit the lockfile to GitHub along with these changes.
 
 ## 4. OTA update tracking and rollback
 
@@ -100,7 +95,7 @@ Each OTA publish also attaches a `release-manifest.json` to its `ota-vX.Y.Z-N` r
 
 ### How a failed update is detected (and how it is not)
 Detected **by the pipeline**: EAS output has no update group, is missing a platform, or targets the wrong runtime; the group cannot be looked up (`eas update:view`);
-optionally the channel does not serve the new update to each platform (Expo manifest probe, `OTA_PROBE=required`).
+the channel does not serve the new update to each platform (the Expo manifest probe is mandatory).
 **Not detectable here:** an update that publishes fine and then crashes or misbehaves on users' devices. This repository has no crash/health telemetry from devices, so such a failure is
 discovered by people, after which you run **OTA Rollback**. A "failed" status therefore means "failed *our* verification".
 
@@ -169,12 +164,12 @@ One `release-manifest.json` per release, attached to the GitHub release next to 
 | Profile | Required checks |
 |---|---|
 | `web` | served over HTTPS; `/api/health` is 200, `ok:true`, database connected, **all configuration flags present**, `no-store`; sign-in page renders; `/api/endpoints`; `/api/me` answers anonymously as signed-out; **vault APIs return 401 to anonymous callers** (`/api/vault`, devices, security-overview, notifications, shares: a 200 is reported as an auth bypass); share-link hardening (unknown id → generic 404, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` on `/s/<id>`); optionally the **deployed commit** equals the expected one. Informational: `/api/apk/latest` (including "reports version X" after a release; it reads GitHub's cached "latest"), `/api/desktop/latest` |
-| `ota` | EAS reported an update for every required platform and the right runtime; `eas update:view` finds the group. The *served-update probe* (Expo's manifest endpoint answers with the new update id per platform) is required only with `OTA_PROBE=required` |
+| `ota` | EAS reported an update for every required platform and the right runtime; `eas update:view` finds the group. The *served-update probe* (Expo's manifest endpoint answers with the new update id per platform) is mandatory |
 | `release` | release exists, is published (not draft), has every artifact + manifest + checksums, sizes match, and **each downloaded file's SHA-256 equals the manifest** |
 
 `/api/health` now also reports `deployment.commit` (first 7 chars of `VERCEL_GIT_COMMIT_SHA`) so the check can confirm *which* build answered. Web checks retry (default 5×10 s, release uses 8×15 s) to allow propagation.
 
-**What it cannot prove.** It cannot see browsers, mobile devices or logged-in behaviour; the OTA probe's request format follows Expo's documented update protocol but was **not run against Expo's servers** (hence `warn` by default); a Vercel *Deployment Protection* wall (HTTP 401 everywhere) would make every check fail, so use the production domain in `WEB_BASE_URL`, not a per-deployment URL.
+**What it cannot prove.** It cannot see browsers, mobile devices or logged-in behaviour; the OTA probe's request format follows Expo's documented update protocol but was **not run against Expo's servers**; a Vercel *Deployment Protection* wall (HTTP 401 everywhere) would make every check fail, so use the production domain in `WEB_BASE_URL`, not a per-deployment URL.
 
 ## 7. Release notifications
 
@@ -185,8 +180,8 @@ Note: releases created with `GITHUB_TOKEN` do not trigger other workflows, so `a
 
 | Finding | Action |
 |---|---|
-| `desktop-release.yml` ran `npm ci` + `cache: npm`, but `package-lock.json` is git-ignored → fails on a clean checkout | fixed (fallback to `npm install`); recommend committing the lockfile |
-| `npm run lint` (`next lint`) has no ESLint config/dependency, so it cannot gate anything | replaced by dependency-free `lint-repo.mjs`; ESLint auto-runs once configured |
+| `package-lock.json` was git-ignored, making clean installs non-reproducible | removed it from `.gitignore`; web and desktop workflows require the committed lockfile and use `npm ci` |
+| `npm run lint` (`next lint`) had no ESLint config/dependency | changed it to the dependency-free repository lint gate (`lint-repo.mjs`); this is not a substitute for full ESLint |
 | `NO_CHANGE` classification made the run silently green with every job skipped | explicit `no_change` job + summary |
 | `eas-cli@latest` unpinned in four places | `EAS_CLI_VERSION` variable (still defaults to `latest`: **set it**) |
 | A missing `EXPO_TOKEN` failed the native pipeline halfway, after the APK was built | detected up front; iOS skipped explicitly, or run fails before building |
@@ -198,9 +193,9 @@ Note: releases created with `GITHUB_TOKEN` do not trigger other workflows, so `a
 
 1. Set `EAS_CLI_VERSION`, `WEB_BASE_URL`, and (recommended) `ANDROID_CERT_SHA256`; add `RELEASE_WEBHOOK_URL` if you want announcements.
 2. Merge a pull request and confirm **Verify Web** is green (it also validates the workflow files).
-3. Run **App Update & Release** for an OTA change on a throwaway channel. Check: the `ota-state` release appears with `ota-state-<channel>.json`; the group is `verified`; the `ota-vX.Y.Z-N` record has `release-manifest.json`.
+3. Run **App Update & Release** for an OTA change on a throwaway channel. OTA verification now requires `eas update:view` to succeed and the Expo update manifest probe to serve the exact published update for every required platform. Check: the `ota-state` release appears with `ota-state-<channel>.json`; the group is `verified`; the `ota-vX.Y.Z-N` record has `release-manifest.json`.
 4. Run **OTA Rollback** with `dry_run`, then for real on that throwaway channel; confirm the command and flags work with your pinned eas-cli, and that a device on the channel receives the rollback.
-5. Run a native release with iOS enabled and once with `IOS_BUILD_ENABLED=false`; check both the combined release and the "iOS not included" note, `SHA256SUMS.txt`, the manifest, the verification summary and the notification (and that re-running does not announce twice).
+5. Set `WEB_BASE_URL` to the production HTTPS domain, then run a native release with iOS enabled and once with `IOS_BUILD_ENABLED=false`; a missing URL or failed live web/API/updater check now blocks publication verification. Check both the combined release and the "iOS not included" note, `SHA256SUMS.txt`, the manifest, the verification summary and the notification (and that re-running does not announce twice).
 6. Trigger **Verify Deployment** manually against production; deliberately point it at a URL that is wrong to see the failure path and the issue it opens.
 
 ## 10. Verification performed here

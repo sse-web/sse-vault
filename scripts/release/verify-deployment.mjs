@@ -169,9 +169,9 @@ export function webChecks({ baseUrl, expectCommit = null, expectApkVersion = nul
   checks.push({
     id: "apk-latest",
     name: "/api/apk/latest responds",
-    // Informational: the endpoint reads GitHub's "latest release", which is cached and rate limited,
-    // so a lagging answer is reported as a warning rather than failing a release that is already verified.
-    required: false,
+    // Informational for a generic deployment probe, but mandatory when a release supplies
+    // an expected version: publishing must not pass if the public updater advertises stale data.
+    required: !expectApkVersion,
     run: async () => {
       const r = await get("/api/apk/latest");
       if (r.status !== 200 || !r.json || !("release" in r.json)) return fail(`HTTP ${r.status}`);

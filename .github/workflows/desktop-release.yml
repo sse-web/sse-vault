@@ -21,10 +21,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      # package-lock.json is git-ignored, so `npm ci` (and `cache: npm`) cannot work on a clean checkout.
+      # package-lock.json is committed; use npm ci for reproducible installs.
       - name: Install
         shell: bash
-        run: if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+        run: npm ci --no-audit --no-fund
       - run: npx tsx --test tests/phase5-*.test.ts
 
   build:

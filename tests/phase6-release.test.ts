@@ -266,10 +266,12 @@ test("web verification fails loudly for every kind of broken deployment", async 
   assert.deepEqual(idsOf(await failing({ [`GET ${BASE}/api/health`]: { body: healthy, headers: {} } })), ["health"], "cacheable health is rejected");
 });
 
-test("informational checks only warn; required ones never do", async () => {
+test("release updater version mismatch is required; generic updater probe remains informational", async () => {
   const rep = await run(D.webChecks({ baseUrl: BASE, expectApkVersion: "9.9.9", fetchImpl: fakeFetch(goodWeb()) }));
-  assert.equal(rep.ok, true);
-  assert.equal(rep.results.find((r: any) => r.id === "apk-latest").status, "warn");
+  assert.equal(rep.ok, false);
+  assert.equal(rep.results.find((r: any) => r.id === "apk-latest").status, "fail");
+  const generic = await run(D.webChecks({ baseUrl: BASE, fetchImpl: fakeFetch(goodWeb()) }));
+  assert.equal(generic.results.find((r: any) => r.id === "apk-latest").required, false);
   assert.match(D.renderMarkdown("x", rep), /VERIFIED.*\n[\s\S]*informational warning/);
   const bad = await run(D.webChecks({ baseUrl: BASE, fetchImpl: fakeFetch(goodWeb({ [`GET ${BASE}/api/vault`]: { status: 200 } })) }));
   assert.match(D.renderMarkdown("x", bad), /NOT VERIFIED/);

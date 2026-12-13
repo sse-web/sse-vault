@@ -138,7 +138,7 @@ jobs:
         env:
           NEW_GROUP: ${{ steps.rollback.outputs.new_group }}
           RUNTIME: ${{ steps.state.outputs.runtime }}
-          PROBE: ${{ vars.OTA_PROBE || 'warn' }}
+          PROBE: required
         run: |
           set -euo pipefail
           # A minimal publish record for the republished group so the same verifier can run.
