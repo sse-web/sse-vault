@@ -61,7 +61,8 @@ export async function GET(req: Request) {
     );
   }
 
-  const state = crypto.randomBytes(24).toString("base64url");
+  const statePrefix = desktop ? "d." : mobile ? "m." : "w.";
+  const state = `${statePrefix}${crypto.randomBytes(24).toString("base64url")}`;
   const { verifier, challenge } = createPkcePair();
   const redirectUri = `${getAppBaseUrl()}/api/auth/callback/sse`;
 
@@ -92,6 +93,10 @@ export async function GET(req: Request) {
   });
 
   const res = NextResponse.redirect(authUrl.toString());
+  res.headers.set(
+    "Cache-Control",
+    "private, no-store, no-cache, must-revalidate, max-age=0"
+  );
   res.cookies.set(OAUTH_STATE_COOKIE, payload, getCookieSecurityOptions(600));
   return res;
 }

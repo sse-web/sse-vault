@@ -45,6 +45,135 @@ interface OAuthStatePayload {
   createdAt: number;
 }
 
+interface CompletedMobileHandoff {
+  appUrl: string;
+  intentUrl: string;
+  userName: string;
+  expiresAt: number;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var _sseVaultMobileHandoffCache:
+    | Map<string, CompletedMobileHandoff>
+    | undefined;
+  // eslint-disable-next-line no-var
+  var _sseVaultMobileHandoffInflight:
+    | Map<string, Promise<CompletedMobileHandoff | null>>
+    | undefined;
+}
+
+function getMobileHandoffCache(): Map<string, CompletedMobileHandoff> {
+  if (!globalThis._sseVaultMobileHandoffCache) {
+    globalThis._sseVaultMobileHandoffCache = new Map();
+  }
+  const now = Date.now();
+  for (const [k, v] of globalThis._sseVaultMobileHandoffCache.entries()) {
+    if (v.expiresAt <= now) globalThis._sseVaultMobileHandoffCache.delete(k);
+  }
+  return globalThis._sseVaultMobileHandoffCache;
+}
+
+function getMobileHandoffInflight(): Map<
+  string,
+  Promise<CompletedMobileHandoff | null>
+> {
+  if (!globalThis._sseVaultMobileHandoffInflight) {
+    globalThis._sseVaultMobileHandoffInflight = new Map();
+  }
+  return globalThis._sseVaultMobileHandoffInflight;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildMobileHandoffResponse(handoff: CompletedMobileHandoff): Response {
+  const safeName = escapeHtml(handoff.userName || "SSE User");
+  const safeAppUrl = escapeHtml(handoff.appUrl);
+  const safeIntentUrl = escapeHtml(handoff.intentUrl);
+  const jsAppUrl = JSON.stringify(handoff.appUrl);
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Returning to SSE Vault…</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px}
+    .card{max-width:380px;width:100%;background:#18181b;border:1px solid #27272a;border-radius:24px;padding:28px;text-align:center}
+    h1{margin:0 0 8px;font-size:20px;font-weight:800}
+    p{margin:0 0 20px;font-size:13px;color:#a1a1aa;line-height:1.5}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:14px 18px;border-radius:14px;background:#f59e0b;color:#09090b;font-weight:800;font-size:14px;text-decoration:none}
+    .alt{display:inline-block;margin-top:14px;font-size:12px;color:#fbbf24;text-decoration:underline}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Signed in as ${safeName}</h1>
+    <p>Returning you to the SSE Vault mobile app. If it does not open automatically, tap the button below.</p>
+    <a class="btn" id="open-app" href="${safeAppUrl}">Open SSE Vault App</a>
+    <a class="alt" href="${safeIntentUrl}">Android direct launch fallback</a>
+  </div>
+  <script>
+    (function(){
+      try { window.location.replace(${jsAppUrl}); } catch (e) {}
+    })();
+  </script>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-store, no-cache, must-revalidate",
+      "Referrer-Policy": "no-referrer",
+      "Set-Cookie": `${OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0`,
+    },
+  });
+}
+
+function buildMobileErrorResponse(msg: string, appBase: string): Response {
+  const retryUrl = `${appBase}/api/auth/login?mobile=1`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SSE Vault Mobile Sign-In</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px}
+    .card{max-width:380px;width:100%;background:#18181b;border:1px solid #3f3f46;border-radius:24px;padding:28px;text-align:center}
+    h1{margin:0 0 8px;font-size:18px;font-weight:800}
+    p{margin:0 0 20px;font-size:13px;color:#fda4af;line-height:1.5}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:13px 16px;border-radius:14px;background:#f59e0b;color:#09090b;font-weight:800;font-size:14px;text-decoration:none}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Mobile sign-in could not finish</h1>
+    <p>${escapeHtml(msg)}</p>
+    <a class="btn" href="${escapeHtml(retryUrl)}">Try Sign-In Again</a>
+  </div>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "Set-Cookie": `${OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0`,
+    },
+  });
+}
+
 export async function GET(req: Request) {
   const appBase = getAppBaseUrl();
   const { searchParams } = new URL(req.url);
@@ -52,7 +181,25 @@ export async function GET(req: Request) {
   const state = searchParams.get("state");
   const oauthError = searchParams.get("error");
 
+  // 1. Replay or join an in-flight mobile handoff if the browser fired a duplicate callback
+  if (code) {
+    const cachedMobile = getMobileHandoffCache().get(code);
+    if (cachedMobile && cachedMobile.expiresAt > Date.now()) {
+      return buildMobileHandoffResponse(cachedMobile);
+    }
+    const inflightMobile = getMobileHandoffInflight().get(code);
+    if (inflightMobile) {
+      const shared = await inflightMobile;
+      if (shared) return buildMobileHandoffResponse(shared);
+    }
+  }
+
+  let isMobileFlow = Boolean(state && state.startsWith("m."));
+
   const fail = (msg: string) => {
+    if (isMobileFlow) {
+      return buildMobileErrorResponse(msg, appBase);
+    }
     const res = NextResponse.redirect(
       new URL(`/sign-in?error=${encodeURIComponent(msg)}`, appBase)
     );
@@ -76,9 +223,30 @@ export async function GET(req: Request) {
     ? decryptCookiePayload<OAuthStatePayload>(rawState)
     : null;
 
+  if (saved?.mobile && !saved?.desktop) {
+    isMobileFlow = true;
+  }
+
   if (!saved || saved.state !== state) {
     return fail("Sign-in session expired or state mismatch. Please try again.");
   }
+
+  let resolveInflight: (v: CompletedMobileHandoff | null) => void = () => {};
+  let settled = false;
+  const settleMobileInflight = (v: CompletedMobileHandoff | null) => {
+    if (settled) return;
+    settled = true;
+    resolveInflight(v);
+  };
+  const inflightMap = getMobileHandoffInflight();
+  if (saved.mobile && !saved.desktop) {
+    const p = new Promise<CompletedMobileHandoff | null>((resolve) => {
+      resolveInflight = resolve;
+    });
+    inflightMap.set(code, p);
+  }
+
+  try {
 
   const clientId = getOAuthClientId();
   const clientSecret = getOAuthClientSecret();
@@ -89,7 +257,6 @@ export async function GET(req: Request) {
     grant_type: "authorization_code",
     code,
     redirect_uri: redirectUri,
-    client_id: clientId,
     code_verifier: saved.verifier,
   });
 
@@ -98,8 +265,13 @@ export async function GET(req: Request) {
     Accept: "application/json",
   };
   if (clientSecret) {
-    const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    const basic = Buffer.from(
+      `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`,
+      "utf8"
+    ).toString("base64");
     tokenHeaders.Authorization = `Basic ${basic}`;
+  } else {
+    tokenBody.set("client_id", clientId);
   }
 
   const tokenRes = await fetch(`${accountsBase}/api/auth/oauth2/token`, {
@@ -303,15 +475,18 @@ export async function GET(req: Request) {
 
   if (saved.mobile) {
     const token = encryptCookiePayload(sessionPayload);
-    const loc = `${MOBILE_APP_SCHEME}://auth?token=${encodeURIComponent(token)}${saved.pinReset ? "&pin_reset=1" : ""}`;
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: loc,
-        "Cache-Control": "no-store",
-        "Set-Cookie": `${OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0`,
-      },
-    });
+    const qs = `token=${encodeURIComponent(token)}${saved.pinReset ? "&pin_reset=1" : ""}`;
+    const appUrl = `${MOBILE_APP_SCHEME}://auth?${qs}`;
+    const intentUrl = `intent://auth?${qs}#Intent;scheme=${MOBILE_APP_SCHEME};package=com.sse.vault;end`;
+    const handoff: CompletedMobileHandoff = {
+      appUrl,
+      intentUrl,
+      userName: sessionPayload.user.name,
+      expiresAt: Date.now() + 90_000,
+    };
+    getMobileHandoffCache().set(code, handoff);
+    settleMobileInflight(handoff);
+    return buildMobileHandoffResponse(handoff);
   }
 
   const res = NextResponse.redirect(new URL(target, appBase));
@@ -322,4 +497,8 @@ export async function GET(req: Request) {
     getCookieSecurityOptions(Math.floor(SESSION_MAX_AGE_MS / 1000))
   );
   return res;
+  } finally {
+    settleMobileInflight(null);
+    inflightMap.delete(code);
+  }
 }
