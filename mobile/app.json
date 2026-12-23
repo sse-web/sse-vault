@@ -1,0 +1,75 @@
+{
+  "expo": {
+    "name": "SSE Vault",
+    "slug": "sse-vault",
+    "owner": "sse-developers",
+    "scheme": "ssevault",
+    "version": "3.0.0",
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#09090b",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09090b"
+    },
+    "android": {
+      "package": "com.sse.vault",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#09090b"
+      },
+      "allowBackup": false,
+      "permissions": [
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "CAMERA",
+        "REQUEST_INSTALL_PACKAGES"
+      ],
+      "versionCode": 30000
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "SSE Vault uses Face ID to unlock your vault and to confirm it is you before filling a password."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SSE Vault to scan 2FA authenticator QR codes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow SSE Vault to read a TOTP QR screenshot from your gallery."
+        }
+      ],
+      "./plugins/withSseAutofill",
+      "./plugins/withSseUpdater",
+      "@bacons/apple-targets"
+    ],
+    "runtimeVersion": "3.0.0",
+    "updates": {
+      "enabled": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.sse.vault",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "SSE Vault uses Face ID to unlock your vault and to confirm it is you before filling a password.",
+        "SSEKeychainGroup": "$(AppIdentifierPrefix)com.sse.vault.shared"
+      },
+      "entitlements": {
+        "keychain-access-groups": [
+          "$(AppIdentifierPrefix)com.sse.vault.shared"
+        ]
+      },
+      "buildNumber": "30000"
+    }
+  }
+}

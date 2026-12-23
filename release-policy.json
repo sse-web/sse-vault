@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "comment": "Minimum app version still supported per platform, copied into every release manifest. null = not enforced. Edit deliberately: it is a product decision, not something CI can infer.",
+  "minSupportedVersion": {
+    "android": null,
+    "ios": null,
+    "windows": null,
+    "macos": null,
+    "linux": null
+  },
+  "android": {
+    "minSupportedAndroidSdk": 24,
+    "mandatoryUpdate": false,
+    "minPatchSavingsPercent": 15,
+    "packageId": "com.sse.vault"
+  }
+}

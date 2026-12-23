@@ -1,0 +1,37 @@
+{
+  "_comment": "Shared by tests/phase4-autofill.test.ts (TypeScript), SseAutofillMatcherTest.kt (Android) and MatcherTests.swift (iOS). Each case: entries + request -> expected ids.",
+  "entries": [
+    { "id": "gh", "domainKey": "github.com", "appName": "GitHub" },
+    { "id": "gh2", "domainKey": "github.com", "appName": "GitHub" },
+    { "id": "pp", "domainKey": "paypal.com", "appName": "PayPal" },
+    { "id": "goo", "domainKey": "google.com", "appName": "Google" },
+    { "id": "bbc", "domainKey": "bbc.co.uk", "appName": "BBC" },
+    { "id": "app1", "domainKey": "my-app.vercel.app", "appName": "My App" },
+    { "id": "app2", "domainKey": "other-app.vercel.app", "appName": "Other App" },
+    { "id": "bank", "domainKey": "examplebank.com", "appName": "ExampleBank", "linkedPackages": ["com.examplebank.mobile"] }
+  ],
+  "cases": [
+    { "name": "website exact", "request": { "webDomain": "github.com", "webScheme": "https", "packageName": "com.android.chrome" }, "exact": ["gh", "gh2"], "possible": [], "insecure": false },
+    { "name": "subdomain of the same registrable domain", "request": { "webDomain": "login.github.com", "webScheme": "https", "packageName": "com.android.chrome" }, "exact": ["gh", "gh2"], "possible": [], "insecure": false },
+    { "name": "www prefix and port ignored", "request": { "webDomain": "www.paypal.com:443", "webScheme": "https", "packageName": "org.mozilla.firefox" }, "exact": ["pp"], "possible": [], "insecure": false },
+    { "name": "alias: accounts.google.com is google", "request": { "webDomain": "accounts.google.com", "webScheme": "https", "packageName": "com.android.chrome" }, "exact": ["goo"], "possible": [], "insecure": false },
+    { "name": "alias: gmail.com maps to google", "request": { "webDomain": "gmail.com", "webScheme": "https" }, "exact": ["goo"], "possible": [], "insecure": false },
+    { "name": "multi-part TLD", "request": { "webDomain": "www.bbc.co.uk", "webScheme": "https" }, "exact": ["bbc"], "possible": [], "insecure": false },
+    { "name": "PHISHING: victim domain as a subdomain of the attacker", "request": { "webDomain": "paypal.com.evil.com", "webScheme": "https" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "PHISHING: lookalike with extra text", "request": { "webDomain": "evilpaypal.com", "webScheme": "https" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "PHISHING: lookalike with hyphen", "request": { "webDomain": "paypal-login.com", "webScheme": "https" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "hosted apps stay separate", "request": { "webDomain": "my-app.vercel.app", "webScheme": "https" }, "exact": ["app1"], "possible": [], "insecure": false },
+    { "name": "another tenant on the same host platform does not match", "request": { "webDomain": "third.vercel.app", "webScheme": "https" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "plain http is never offered", "request": { "webDomain": "github.com", "webScheme": "http", "packageName": "com.android.chrome" }, "exact": [], "possible": [], "insecure": true },
+    { "name": "browser without a web domain matches nothing", "request": { "packageName": "com.android.chrome" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "native app via built-in package map", "request": { "packageName": "com.github.android" }, "exact": ["gh", "gh2"], "possible": [], "insecure": false },
+    { "name": "native app via user-created link", "request": { "packageName": "com.examplebank.mobile" }, "exact": ["bank"], "possible": [], "insecure": false },
+    { "name": "link is case-insensitive", "request": { "packageName": "COM.ExampleBank.Mobile" }, "exact": ["bank"], "possible": [], "insecure": false },
+    { "name": "unknown app with a clearly named package is only a POSSIBLE match", "request": { "packageName": "com.paypal.business.app" }, "exact": [], "possible": ["pp"], "insecure": false },
+    { "name": "PHISHING: lookalike package is not even a possible match", "request": { "packageName": "com.evil.paypalfake" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "PHISHING: substring of a package segment is not a match", "request": { "packageName": "com.evil.notgithubreally" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "generic package words never match", "request": { "packageName": "com.example.mobile.app" }, "exact": [], "possible": [], "insecure": false },
+    { "name": "web domain wins over package", "request": { "webDomain": "paypal.com", "webScheme": "https", "packageName": "com.github.android" }, "exact": ["pp"], "possible": [], "insecure": false },
+    { "name": "localhost over http is allowed for development", "request": { "webDomain": "localhost", "webScheme": "http" }, "exact": [], "possible": [], "insecure": false }
+  ]
+}
