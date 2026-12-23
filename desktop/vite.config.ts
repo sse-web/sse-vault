@@ -13,6 +13,8 @@ export default defineConfig({
   root: path.resolve(__dirname, "src/renderer"),
   base: "./", // packaged app loads index.html from file://
   plugins: [react(), devNoCspMeta()],
+  // Prevent Vite from walking up to the root Next.js postcss.config.mjs (@tailwindcss/postcss).
+  css: { postcss: { plugins: [] } },
   build: { outDir: path.resolve(__dirname, "dist/renderer"), emptyOutDir: true, sourcemap: false, target: "chrome130" },
   server: { port: 5173, strictPort: true, host: "127.0.0.1" },
 });
