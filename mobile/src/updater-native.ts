@@ -130,7 +130,9 @@ export function subscribePatchProgress(
 ): () => void {
   if (!nativeMod) return () => {};
   try {
-    const emitter = new NativeEventEmitter(nativeMod as unknown as Record<string, never>);
+    const emitter = new NativeEventEmitter(
+      nativeMod as unknown as ConstructorParameters<typeof NativeEventEmitter>[0]
+    );
     const sub = emitter.addListener("SseUpdaterPatchProgress", listener);
     return () => sub.remove();
   } catch {
