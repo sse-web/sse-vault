@@ -14,6 +14,22 @@ How to add a release:
 3. Run `node scripts/changelog.mjs generate` and commit the generated files.
 4. Publish (see `mobile/UPDATE_SYSTEM.md`): OTA update for JS-only changes, APK for native changes.
 
+## [3.1.0] - 2026-12-23
+
+Desktop packaging expansion, differential updater fixes, and release workflow updates.
+
+### Added
+- **Expanded desktop formats**: added Windows portable `.exe` and `.zip`, plus Linux `.rpm`, `.zip`, and `.tar.gz` alongside `.AppImage`, `.deb`, and macOS `.dmg`/`.zip` builds (`x64` and `arm64`).
+- **Unified release workflow**: integrated Windows, macOS laptop, and Linux desktop builds directly into `app-update.yml` in parallel with Android APK/AAB releases.
+
+### Changed
+- **Removed mobile iOS builds**: removed mobile `.ipa` build jobs from `app-update.yml` and defaulted `OTA_PLATFORMS` to `android`.
+
+### Fixed
+- **Desktop release workflow parsing**: moved `secrets.*` references out of `strategy.matrix` into step `env:` blocks in `desktop-release.yml`.
+- **Differential updater compatibility check**: `resolveAndroidUpdatePlan` now returns `incompatible` instead of `full-apk` when the package ID or signing certificate mismatches.
+- **Test assertions**: fixed `phase6-workflows.test.ts` and `phase7-differential-updates.test.ts` assertions so all checks pass cleanly.
+
 ## [3.0.0] - 2026-12-13
 
 A major SSE Vault update focused on stronger account protection, a more capable vault,

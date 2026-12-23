@@ -4,7 +4,7 @@
     "slug": "sse-vault",
     "owner": "sse-developers",
     "scheme": "ssevault",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "icon": "./assets/icon.png",
@@ -27,7 +27,7 @@
         "CAMERA",
         "REQUEST_INSTALL_PACKAGES"
       ],
-      "versionCode": 30000
+      "versionCode": 30100
     },
     "plugins": [
       "expo-secure-store",
@@ -53,7 +53,7 @@
       "./plugins/withSseUpdater",
       "@bacons/apple-targets"
     ],
-    "runtimeVersion": "3.0.0",
+    "runtimeVersion": "3.1.0",
     "updates": {
       "enabled": false
     },

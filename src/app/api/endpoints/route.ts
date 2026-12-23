@@ -27,7 +27,7 @@ export async function GET() {
     {
       ok: true,
       service: "SSE Vault",
-      version: "3.0.0",
+      version: "3.1.0",
       baseUrl,
       totalRoutes: routes.length,
       totalEndpoints: VAULT_API_ENDPOINTS.length,

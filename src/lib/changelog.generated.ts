@@ -13,9 +13,37 @@ export interface ChangelogEntry {
   sections: ChangelogSection[];
 }
 
-export const LATEST_VERSION = "3.0.0";
+export const LATEST_VERSION = "3.1.0";
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    "version": "3.1.0",
+    "date": "2026-12-23",
+    "summary": "Desktop packaging expansion, differential updater fixes, and release workflow updates.",
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "**Expanded desktop formats**: added Windows portable `.exe` and `.zip`, plus Linux `.rpm`, `.zip`, and `.tar.gz` alongside `.AppImage`, `.deb`, and macOS `.dmg`/`.zip` builds (`x64` and `arm64`).",
+          "**Unified release workflow**: integrated Windows, macOS laptop, and Linux desktop builds directly into `app-update.yml` in parallel with Android APK/AAB releases."
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "**Removed mobile iOS builds**: removed mobile `.ipa` build jobs from `app-update.yml` and defaulted `OTA_PLATFORMS` to `android`."
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "**Desktop release workflow parsing**: moved `secrets.*` references out of `strategy.matrix` into step `env:` blocks in `desktop-release.yml`.",
+          "**Differential updater compatibility check**: `resolveAndroidUpdatePlan` now returns `incompatible` instead of `full-apk` when the package ID or signing certificate mismatches.",
+          "**Test assertions**: fixed `phase6-workflows.test.ts` and `phase7-differential-updates.test.ts` assertions so all checks pass cleanly."
+        ]
+      }
+    ]
+  },
   {
     "version": "3.0.0",
     "date": "2026-12-13",
