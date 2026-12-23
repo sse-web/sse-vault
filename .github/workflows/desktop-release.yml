@@ -34,7 +34,7 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, script: dist:win }
-          - { os: macos-latest, script: dist:mac }
+          - { os: macos-14, script: dist:mac }
           - { os: ubuntu-latest, script: dist:linux }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: desktop } }
@@ -42,17 +42,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
+      - name: Install rpmbuild for Linux .rpm packaging
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y rpm
       - run: npm install
       - run: npm run ${{ matrix.script }}
         env:
           # Uses Windows .pfx on windows-latest and Apple Developer ID .p12 on macos-latest.
           # Both optional: without them the installers are UNSIGNED.
           # NOTE: GitHub Actions forbids `secrets.*` inside `strategy.matrix`, so resolve them here instead.
-          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || (matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || '') }}
-          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || (matrix.os == 'macos-latest' && secrets.MAC_CSC_KEY_PASSWORD || '') }}
+          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || (matrix.os == 'macos-14' && secrets.MAC_CSC_LINK || '') }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || (matrix.os == 'macos-14' && secrets.MAC_CSC_KEY_PASSWORD || '') }}
           # macOS notarization - optional
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (matrix.os == 'macos-14' && secrets.MAC_CSC_LINK == '') && 'false' || 'true' }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@v4
         with:
