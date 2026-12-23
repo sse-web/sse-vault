@@ -1,6 +1,6 @@
-# TEMPLATE, NOT RUN OR VERIFIED: builds the desktop installers on the three operating systems and attaches them to a
+# Builds the desktop installers on Windows, macOS, and Linux and attaches them to a
 # GitHub release tagged desktop-vX.Y.Z. Read docs/PHASE5_DESKTOP_APPLICATION.md ("Packaging and signing") first.
-# Required repository secrets are listed there; builds still work WITHOUT them but produce UNSIGNED installers.
+# Signing secrets are optional; without them the workflow still builds UNSIGNED installers.
 name: Desktop release
 on:
   push:
@@ -33,9 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, script: dist:win, csc_link: "${{ secrets.WIN_CSC_LINK }}", csc_pass: "${{ secrets.WIN_CSC_KEY_PASSWORD }}" }
-          - { os: macos-latest, script: dist:mac, csc_link: "${{ secrets.MAC_CSC_LINK }}", csc_pass: "${{ secrets.MAC_CSC_KEY_PASSWORD }}" }
-          - { os: ubuntu-latest, script: dist:linux, csc_link: "", csc_pass: "" }
+          - { os: windows-latest, script: dist:win }
+          - { os: macos-latest, script: dist:mac }
+          - { os: ubuntu-latest, script: dist:linux }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: desktop } }
     steps:
@@ -45,10 +45,11 @@ jobs:
       - run: npm install
       - run: npm run ${{ matrix.script }}
         env:
-          # electron-builder reads CSC_LINK / CSC_KEY_PASSWORD: the Windows .pfx on the Windows job, the Developer ID
-          # .p12 on the macOS job (see the matrix). Both optional: without them the installers are UNSIGNED.
-          CSC_LINK: ${{ matrix.csc_link }}
-          CSC_KEY_PASSWORD: ${{ matrix.csc_pass }}
+          # electron-builder reads CSC_LINK / CSC_KEY_PASSWORD: Windows .pfx on Windows, Developer ID .p12 on macOS.
+          # Both optional: without them the installers are UNSIGNED.
+          # NOTE: GitHub Actions forbids `secrets.*` inside `strategy.matrix`, so resolve them here instead.
+          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || (matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || '') }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || (matrix.os == 'macos-latest' && secrets.MAC_CSC_KEY_PASSWORD || '') }}
           # macOS notarization - optional
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
