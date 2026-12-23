@@ -99,12 +99,20 @@ jobs:
             VERSION_NAME="${REQUESTED_VERSION_NAME:-$APP_VERSION}"
             TAG="v${VERSION_NAME}"
             if gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/classify-assets.txt" 2>/dev/null; then
+              has_pat() { grep -Eq "$1" "$RUNNER_TEMP/classify-assets.txt"; }
               HAS_ANDROID=false; HAS_ANDROID_AAB=false
+              HAS_WIN=false; HAS_MAC=false; HAS_LINUX=false
               if grep -Fxq "SSE-Vault-${VERSION_NAME}.apk" "$RUNNER_TEMP/classify-assets.txt"; then HAS_ANDROID=true; fi
               if grep -Fxq "SSE-Vault-${VERSION_NAME}.aab" "$RUNNER_TEMP/classify-assets.txt"; then HAS_ANDROID_AAB=true; fi
+              if has_pat "^SSE-Vault-${VERSION_NAME}-win-.*\.exe$" && has_pat "^SSE-Vault-${VERSION_NAME}-win-.*\.zip$"; then HAS_WIN=true; fi
+              if has_pat "^SSE-Vault-${VERSION_NAME}-mac-.*\.dmg$" && has_pat "^SSE-Vault-${VERSION_NAME}-mac-.*\.zip$"; then HAS_MAC=true; fi
+              if has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.AppImage$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.deb$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.rpm$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.zip$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.tar\.gz$"; then HAS_LINUX=true; fi
               MISSING=()
               if [[ "$HAS_ANDROID" != "true" ]]; then MISSING+=("Android APK"); fi
               if [[ "$HAS_ANDROID_AAB" != "true" ]]; then MISSING+=("Android AAB"); fi
+              if [[ "$HAS_WIN" != "true" ]]; then MISSING+=("Windows Desktop"); fi
+              if [[ "$HAS_MAC" != "true" ]]; then MISSING+=("macOS Desktop"); fi
+              if [[ "$HAS_LINUX" != "true" ]]; then MISSING+=("Linux Desktop"); fi
               if (( ${#MISSING[@]} > 0 )); then
                 FINAL_TYPE="NATIVE"
                 FINAL_REASONS="Release ${TAG} already exists but is missing: ${MISSING[*]}. Rebuilding only the missing platform(s)."
@@ -379,8 +387,14 @@ jobs:
       release_exists: ${{ steps.check.outputs.release_exists }}
       has_android_asset: ${{ steps.check.outputs.has_android_asset }}
       has_android_aab_asset: ${{ steps.check.outputs.has_android_aab_asset }}
+      has_desktop_win_asset: ${{ steps.check.outputs.has_desktop_win_asset }}
+      has_desktop_mac_asset: ${{ steps.check.outputs.has_desktop_mac_asset }}
+      has_desktop_linux_asset: ${{ steps.check.outputs.has_desktop_linux_asset }}
       build_android: ${{ steps.check.outputs.build_android }}
       build_android_aab: ${{ steps.check.outputs.build_android_aab }}
+      build_desktop_win: ${{ steps.check.outputs.build_desktop_win }}
+      build_desktop_mac: ${{ steps.check.outputs.build_desktop_mac }}
+      build_desktop_linux: ${{ steps.check.outputs.build_desktop_linux }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -408,17 +422,24 @@ jobs:
           RELEASE_EXISTS=false
           HAS_ANDROID=false
           HAS_ANDROID_AAB=false
+          HAS_DESKTOP_WIN=false
+          HAS_DESKTOP_MAC=false
+          HAS_DESKTOP_LINUX=false
+          has_pat() { grep -Eq "$1" "$RUNNER_TEMP/release-assets.txt"; }
           if gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/release-assets.txt" 2>/dev/null; then
             RELEASE_EXISTS=true
             if grep -Fxq "SSE-Vault-${VERSION_NAME}.apk" "$RUNNER_TEMP/release-assets.txt"; then HAS_ANDROID=true; fi
             if grep -Fxq "SSE-Vault-${VERSION_NAME}.aab" "$RUNNER_TEMP/release-assets.txt"; then HAS_ANDROID_AAB=true; fi
+            if has_pat "^SSE-Vault-${VERSION_NAME}-win-.*\.exe$" && has_pat "^SSE-Vault-${VERSION_NAME}-win-.*\.zip$"; then HAS_DESKTOP_WIN=true; fi
+            if has_pat "^SSE-Vault-${VERSION_NAME}-mac-.*\.dmg$" && has_pat "^SSE-Vault-${VERSION_NAME}-mac-.*\.zip$"; then HAS_DESKTOP_MAC=true; fi
+            if has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.AppImage$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.deb$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.rpm$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.zip$" && has_pat "^SSE-Vault-${VERSION_NAME}-linux-.*\.tar\.gz$"; then HAS_DESKTOP_LINUX=true; fi
           fi
 
-          BUILD_ANDROID=true
-          if [[ "$HAS_ANDROID" == "true" ]]; then BUILD_ANDROID=false; fi
-
-          BUILD_ANDROID_AAB=true
-          if [[ "$HAS_ANDROID_AAB" == "true" ]]; then BUILD_ANDROID_AAB=false; fi
+          BUILD_ANDROID=true;        [[ "$HAS_ANDROID" == "true" ]] && BUILD_ANDROID=false
+          BUILD_ANDROID_AAB=true;    [[ "$HAS_ANDROID_AAB" == "true" ]] && BUILD_ANDROID_AAB=false
+          BUILD_DESKTOP_WIN=true;    [[ "$HAS_DESKTOP_WIN" == "true" ]] && BUILD_DESKTOP_WIN=false
+          BUILD_DESKTOP_MAC=true;    [[ "$HAS_DESKTOP_MAC" == "true" ]] && BUILD_DESKTOP_MAC=false
+          BUILD_DESKTOP_LINUX=true;  [[ "$HAS_DESKTOP_LINUX" == "true" ]] && BUILD_DESKTOP_LINUX=false
 
           {
             echo "version=$VERSION_NAME"
@@ -426,8 +447,14 @@ jobs:
             echo "release_exists=$RELEASE_EXISTS"
             echo "has_android_asset=$HAS_ANDROID"
             echo "has_android_aab_asset=$HAS_ANDROID_AAB"
+            echo "has_desktop_win_asset=$HAS_DESKTOP_WIN"
+            echo "has_desktop_mac_asset=$HAS_DESKTOP_MAC"
+            echo "has_desktop_linux_asset=$HAS_DESKTOP_LINUX"
             echo "build_android=$BUILD_ANDROID"
             echo "build_android_aab=$BUILD_ANDROID_AAB"
+            echo "build_desktop_win=$BUILD_DESKTOP_WIN"
+            echo "build_desktop_mac=$BUILD_DESKTOP_MAC"
+            echo "build_desktop_linux=$BUILD_DESKTOP_LINUX"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -435,6 +462,9 @@ jobs:
             echo "- Release exists: \`${RELEASE_EXISTS}\`"
             echo "- Android APK on release: \`${HAS_ANDROID}\` → build Android APK: \`${BUILD_ANDROID}\`"
             echo "- Android AAB on release: \`${HAS_ANDROID_AAB}\` → build Android AAB: \`${BUILD_ANDROID_AAB}\`"
+            echo "- Windows Desktop (.exe/.zip) on release: \`${HAS_DESKTOP_WIN}\` → build Windows: \`${BUILD_DESKTOP_WIN}\`"
+            echo "- macOS Desktop (.dmg/.zip) on release: \`${HAS_DESKTOP_MAC}\` → build macOS: \`${BUILD_DESKTOP_MAC}\`"
+            echo "- Linux Desktop (.AppImage/.deb/.rpm/.zip/.tar.gz) on release: \`${HAS_DESKTOP_LINUX}\` → build Linux: \`${BUILD_DESKTOP_LINUX}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   android_build:
@@ -825,7 +855,7 @@ jobs:
     name: Build Windows Desktop (.exe / .zip)
     runs-on: windows-latest
     needs: [classify, verify_web, check_release]
-    if: needs.classify.outputs.type == 'NATIVE'
+    if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_win == 'true'
     defaults:
       run:
         working-directory: desktop
@@ -852,7 +882,7 @@ jobs:
     name: Build macOS Desktop (.dmg / .zip)
     runs-on: macos-latest
     needs: [classify, verify_web, check_release]
-    if: needs.classify.outputs.type == 'NATIVE'
+    if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_mac == 'true'
     defaults:
       run:
         working-directory: desktop
@@ -882,7 +912,7 @@ jobs:
     name: Build Linux Desktop (.AppImage / .deb / .rpm / .zip / .tar.gz)
     runs-on: ubuntu-latest
     needs: [classify, verify_web, check_release]
-    if: needs.classify.outputs.type == 'NATIVE'
+    if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_linux == 'true'
     defaults:
       run:
         working-directory: desktop
@@ -980,6 +1010,18 @@ jobs:
           name: SSE-Vault-Desktop-Win-${{ github.run_number }}
           path: release-output
 
+      - name: Reuse existing Windows desktop installers from release
+        if: needs.desktop_win_build.result != 'success' && needs.check_release.outputs.has_desktop_win_asset == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check_release.outputs.tag }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          gh release download "$TAG" --pattern "SSE-Vault-${VERSION_NAME}-win-*" --dir release-output --clobber
+
       - name: Download macOS desktop installers
         if: needs.desktop_mac_build.result == 'success'
         uses: actions/download-artifact@v4
@@ -987,12 +1029,36 @@ jobs:
           name: SSE-Vault-Desktop-Mac-${{ github.run_number }}
           path: release-output
 
+      - name: Reuse existing macOS desktop installers from release
+        if: needs.desktop_mac_build.result != 'success' && needs.check_release.outputs.has_desktop_mac_asset == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check_release.outputs.tag }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          gh release download "$TAG" --pattern "SSE-Vault-${VERSION_NAME}-mac-*" --dir release-output --clobber
+
       - name: Download Linux desktop installers
         if: needs.desktop_linux_build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SSE-Vault-Desktop-Linux-${{ github.run_number }}
           path: release-output
+
+      - name: Reuse existing Linux desktop installers from release
+        if: needs.desktop_linux_build.result != 'success' && needs.check_release.outputs.has_desktop_linux_asset == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check_release.outputs.tag }}
+          VERSION_NAME: ${{ needs.check_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          gh release download "$TAG" --pattern "SSE-Vault-${VERSION_NAME}-linux-*" --dir release-output --clobber
 
       - name: Prepare native release notes
         id: notes
@@ -1233,6 +1299,9 @@ jobs:
           TYPE: ${{ needs.classify.outputs.type }}
           BUILD_ANDROID: ${{ needs.check_release.outputs.build_android }}
           BUILD_ANDROID_AAB: ${{ needs.check_release.outputs.build_android_aab }}
+          BUILD_DESKTOP_WIN: ${{ needs.check_release.outputs.build_desktop_win }}
+          BUILD_DESKTOP_MAC: ${{ needs.check_release.outputs.build_desktop_mac }}
+          BUILD_DESKTOP_LINUX: ${{ needs.check_release.outputs.build_desktop_linux }}
           RELEASE_TAG: ${{ needs.check_release.outputs.tag }}
           R_CLASSIFY: ${{ needs.classify.result }}
           R_VERIFY_WEB: ${{ needs.verify_web.result }}
@@ -1259,9 +1328,12 @@ jobs:
               want verify_web "$R_VERIFY_WEB"; want ota_update "$R_OTA" ;;
             NATIVE)
               want verify_web "$R_VERIFY_WEB"; want check_release "$R_CHECK_RELEASE"
-              if [[ "$BUILD_ANDROID" == "true" || "$BUILD_ANDROID_AAB" == "true" ]]; then
+              if [[ "$BUILD_ANDROID" == "true" || "$BUILD_ANDROID_AAB" == "true" || "$BUILD_DESKTOP_WIN" == "true" || "$BUILD_DESKTOP_MAC" == "true" || "$BUILD_DESKTOP_LINUX" == "true" ]]; then
                 if [[ "$BUILD_ANDROID" == "true" ]]; then want android_build "$R_ANDROID"; fi
                 if [[ "$BUILD_ANDROID_AAB" == "true" ]]; then want android_aab_build "$R_ANDROID_AAB"; fi
+                if [[ "$BUILD_DESKTOP_WIN" == "true" ]]; then want desktop_win_build "$R_DESKTOP_WIN"; fi
+                if [[ "$BUILD_DESKTOP_MAC" == "true" ]]; then want desktop_mac_build "$R_DESKTOP_MAC"; fi
+                if [[ "$BUILD_DESKTOP_LINUX" == "true" ]]; then want desktop_linux_build "$R_DESKTOP_LINUX"; fi
                 want publish_release "$R_PUBLISH"; want verify_release "$R_VERIFY_RELEASE"
               fi ;;
             NO_CHANGE) ;;
@@ -1285,7 +1357,7 @@ jobs:
             fi
             exit 1
           fi
-          if [[ "$TYPE" == "NATIVE" && "$BUILD_ANDROID" != "true" && "$BUILD_ANDROID_AAB" != "true" ]]; then
+          if [[ "$TYPE" == "NATIVE" && "$BUILD_ANDROID" != "true" && "$BUILD_ANDROID_AAB" != "true" && "$BUILD_DESKTOP_WIN" != "true" && "$BUILD_DESKTOP_MAC" != "true" && "$BUILD_DESKTOP_LINUX" != "true" ]]; then
             echo "**✅ Release \`${RELEASE_TAG}\` already contains all requested artifacts; nothing new to build.**" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "**✅ Everything required for this ${TYPE} run succeeded and was verified.**" >> "$GITHUB_STEP_SUMMARY"
