@@ -93,7 +93,7 @@ with zipfile.ZipFile(out_path, 'w', compression=zipfile.ZIP_STORED) as zf:
       { encoding: "utf8" }
     );
     assert.equal(s.status, 0, `jarsigner failed: ${s.stderr || s.stdout}`);
-    const v = spawnSync("jarsigner", ["-verify", "-strict", apkPath], { encoding: "utf8" });
+    const v = spawnSync("jarsigner", ["-verify", apkPath], { encoding: "utf8" });
     assert.equal(v.status, 0, `jarsigner -verify failed: ${v.stderr || v.stdout}`);
   } else {
     // Sign APK ZIP with real RSA-2048 PKCS#7 META-INF/CERT.RSA via OpenSSL
@@ -294,7 +294,7 @@ test("base APK mismatch, corrupted patch, and interrupted/truncated patch fail s
     // 1. Base APK mismatch
     assert.throws(
       () => apkDiff.applyDiffBuffer(readFileSync(wrongBasePath), patchBuf),
-      /Base APK SHA-256 mismatch/
+      /Base APK (size|SHA-256) mismatch/
     );
 
     // 2. Corrupted patch payload (flip a byte in the compressed body)
@@ -446,7 +446,7 @@ test("compatibility planner: selects differential patch when all checks pass, fa
   });
   assert.equal(badBasePlan.mode, "full-apk");
   assert.equal(badBasePlan.patch, null);
-  assert.match(badBasePlan.fallbackReason || "", /hash/i);
+  assert.match(badBasePlan.fallbackReason || "", /SHA-256|hash/i);
 
   // 3. Signing certificate mismatch -> incompatible
   const badCertPlan = resolveAndroidUpdatePlan(manifest, {

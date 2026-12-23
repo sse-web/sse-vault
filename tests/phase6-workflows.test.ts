@@ -89,7 +89,7 @@ function realGraph() {
   return JSON.parse(spawnSync("python3", ["-c", code], { encoding: "utf8" }).stdout) as Record<string, { needs: string[]; if?: string; uses?: string }>;
 }
 
-test("app-update.yml has the required graph: classify -> OTA | check_release -> (Android || iOS) -> release", { skip }, () => {
+test("app-update.yml has the required graph: classify -> OTA | check_release -> (Android || Desktop) -> release", { skip }, () => {
   const g = realGraph();
   assert.deepEqual(g.classify.needs, []);
   assert.deepEqual([...g.ota_update.needs].sort(), ["classify", "verify_web"]);
@@ -104,7 +104,7 @@ test("app-update.yml has the required graph: classify -> OTA | check_release -> 
     assert.ok(!g[dj].needs.includes("android_build"), `${dj} runs in parallel with Android`);
   }
   assert.deepEqual([...g.android_aab_build.needs].sort(), ["check_release", "classify", "verify_web"]);
-  assert.match(g.android_aab_build.if ?? "", /build_android == 'true'/);
+  assert.match(g.android_aab_build.if ?? "", /build_android_aab == 'true'/);
   assert.deepEqual([...g.publish_release.needs].sort(), ["android_aab_build", "android_build", "check_release", "classify", "desktop_linux_build", "desktop_mac_build", "desktop_win_build"]);
   assert.match(g.publish_release.if ?? "", /always\(\)/);
   assert.match(g.publish_release.if ?? "", /desktop_mac_build\.result == 'success'/);
