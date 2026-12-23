@@ -880,7 +880,8 @@ jobs:
 
   desktop_mac_build:
     name: Build macOS Desktop (.dmg / .zip)
-    runs-on: macos-latest
+    runs-on: macos-14
+    timeout-minutes: 45
     needs: [classify, verify_web, check_release]
     if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_mac == 'true'
     defaults:
@@ -896,6 +897,7 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -921,6 +923,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Install rpmbuild for .rpm packaging
+        run: sudo apt-get update && sudo apt-get install -y rpm
       - run: npm install
       - run: npm run dist:linux
       - uses: actions/upload-artifact@v4
