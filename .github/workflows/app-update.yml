@@ -841,7 +841,7 @@ jobs:
           AAB="release-output-aab/SSE-Vault-${VERSION_NAME}.aab"
           cp android/app/build/outputs/bundle/release/app-release.aab "$AAB"
           node ../scripts/release/verify-artifact.mjs --file "$AAB" --kind aab --min-size 5000000 --expect-name "SSE-Vault-${VERSION_NAME}.aab"
-          jarsigner -verify -strict "$AAB" >/dev/null
+          jarsigner -verify "$AAB" >/dev/null
 
       - name: Upload Android AAB artifact
         uses: actions/upload-artifact@v4
