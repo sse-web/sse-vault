@@ -45,7 +45,7 @@ jobs:
       - run: npm install
       - run: npm run ${{ matrix.script }}
         env:
-          # electron-builder reads CSC_LINK / CSC_KEY_PASSWORD: Windows .pfx on Windows, Developer ID .p12 on macOS.
+          # Uses Windows .pfx on windows-latest and Apple Developer ID .p12 on macos-latest.
           # Both optional: without them the installers are UNSIGNED.
           # NOTE: GitHub Actions forbids `secrets.*` inside `strategy.matrix`, so resolve them here instead.
           CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || (matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || '') }}
