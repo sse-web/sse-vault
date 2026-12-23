@@ -34,5 +34,6 @@
     "esbuild": "^0.24.0",
     "typescript": "^5.6.0",
     "vite": "^5.4.0"
-  }
+  },
+  "homepage": "https://sse-vault-amber.vercel.app"
 }
