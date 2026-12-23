@@ -300,13 +300,32 @@ export function resolveAndroidUpdatePlan(
     return fullFallback("No differential patch is published for this release.");
   }
 
+  const incompatible = (reason: string): AndroidUpdatePlan => ({
+    updateAvailable: false,
+    mode: "incompatible",
+    mandatory: false,
+    currentVersion: client.currentVersion,
+    targetVersion,
+    targetVersionCode,
+    minSupportedVersion,
+    minSupportedAndroidSdk,
+    fullApkUrl,
+    fullApkSha256,
+    fullApkSizeBytes,
+    patch: null,
+    fallbackReason: reason,
+    releaseNotes: au?.releaseNotes || null,
+    releaseTimestamp: au?.releaseTimestamp || manifest.release.date || null,
+    signingCertSha256: targetCert,
+  });
+
   if (client.packageId && au.packageId && client.packageId !== au.packageId) {
-    return fullFallback(`Package ID mismatch (${client.packageId} != ${au.packageId}).`);
+    return incompatible(`Package ID mismatch (${client.packageId} != ${au.packageId}).`);
   }
 
   const clientCert = (client.signingCertSha256 || "").trim().toLowerCase() || null;
   if (targetCert && clientCert && targetCert !== clientCert) {
-    return fullFallback("Signing certificate mismatch between installed app and target release.");
+    return incompatible("Signing certificate mismatch between installed app and target release.");
   }
 
   const supportedAlgs =

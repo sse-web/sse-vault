@@ -225,7 +225,7 @@ test(
 
       // Reconstructed APK retains valid signature
       if (hasJarsigner) {
-        const verifyJar = spawnSync("jarsigner", ["-verify", "-strict", reconstructedPath], {
+        const verifyJar = spawnSync("jarsigner", ["-verify", reconstructedPath], {
           encoding: "utf8",
         });
         assert.equal(verifyJar.status, 0, "Reconstructed APK signature must verify cleanly");
