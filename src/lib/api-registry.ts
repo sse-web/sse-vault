@@ -449,14 +449,21 @@ export const VAULT_API_ENDPOINTS: VaultApiEndpoint[] = [
     method: "GET",
     path: "/api/apk/latest",
     service: "SSE Vault",
-    description: "Return latest SSE Vault Android APK release version and download metadata.",
+    description: "Return latest SSE Vault Android release metadata, signed update manifest, and differential patch compatibility plan.",
+    protected: false,
+  },
+  {
+    method: "GET",
+    path: "/api/apk/manifest",
+    service: "SSE Vault",
+    description: "Return the verbatim Ed25519-signed release-manifest.json for the latest Android release.",
     protected: false,
   },
   {
     method: "GET",
     path: "/api/apk/download",
     service: "SSE Vault",
-    description: "Redirect to or download the latest SSE Vault Android APK build.",
+    description: "Redirect to or stream the latest SSE Vault Android APK, differential patch, or archived AAB build.",
     protected: false,
   },
 ];

@@ -6,7 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import * as ScreenCapture from "expo-screen-capture";
 import { PrefsProvider, usePrefs } from "./src/prefs";
 import { UpdateModal, UpdateRunningBar, UpdaterProvider } from "./src/Update";
-import { OtaBanner, OtaProvider } from "./src/ota";
+import { OtaProvider } from "./src/ota";
 import { Enter } from "./src/anim";
 import { GlassBackground, GlassBlur } from "./src/glass";
 import { AuthProvider, useAuth } from "./src/auth";
@@ -528,7 +528,6 @@ function Shell() {
       <GlassBackground />
       <SafeAreaView style={{ flex: 1, backgroundColor: c.glass ? "transparent" : c.bg }}>
         <UpdateRunningBar />
-        <OtaBanner />
         <Root />
         <UpdateModal />
       </SafeAreaView>

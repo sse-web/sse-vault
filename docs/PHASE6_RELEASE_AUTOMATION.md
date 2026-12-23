@@ -22,7 +22,9 @@ app-update.yml  (workflow_dispatch, unchanged inputs)
       │            publish → read group → record in version history → verify availability │
       │            → (optional auto-rollback) → manifest → OTA record                     │
       │                                                                                  ▼
-      └─ NATIVE ► verify_web ─► android_build ─► ios_build ─► publish_release ─► verify_release ─► notify_release
+      └─ NATIVE ► verify_web ─┬─► android_build (signed APK + differential patch + clean-env verification) ──┬─► publish_release ─► verify_release ─► notify_release
+                              ├─► android_aab_build (signed AAB archive, separated job) ─────────────────────┤
+                              └─► ios_build (only if credentials exist) ─────────────────────────────────────┘
                                 APK checks        IPA checks   one release:        assets ↔ manifest      once per
                                 (apksigner,       (only if     APK + IPA +         + live web check       verified release
                                  aapt2, size)      credentials  manifest + sums
@@ -57,6 +59,7 @@ and key files in the tree.
 | `EXPO_TOKEN` | app-update, ota-rollback | EAS access (OTA publish, iOS build, rollback) |
 | `EAS_PROJECT_ID` | app-update, ota-rollback | (also accepted as a variable) EAS project |
 | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | app-update | Android release signing (existing) |
+| `MANIFEST_SIGNING_PRIVATE_KEY` | app-update | Ed25519 private key (PEM or base64 PKCS#8 / 32-byte seed) used to sign `release-manifest.json` — kept strictly separate from the Android APK keystore |
 | `RELEASE_WEBHOOK_URL` | app-update, release-notify | Discord / Slack / generic JSON webhook for release announcements (optional) |
 | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`, `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | desktop-release | Desktop code signing/notarization (existing template, optional) |
 
@@ -72,6 +75,9 @@ and key files in the tree.
 | `OTA_PLATFORMS` | `android,ios` | Platforms an OTA publish must contain |
 | `OTA_AUTO_ROLLBACK` | `false` | `true`: if a published OTA update fails verification, republish the last verified one automatically |
 | `VERCEL_PRODUCTION_ENVIRONMENT` | `Production` | Environment name Vercel reports for production deployments |
+| `MANIFEST_SIGNING_PUBLIC_KEY` | unset | Base64 Ed25519 public key embedded into the Android app via `mobile/scripts/configure-ota.mjs` and used by `verify_release` to verify signed manifests |
+| `PATCH_MIN_SAVINGS_PERCENT` | `15` | Minimum download-size savings percentage required before publishing a differential `.ssediff` patch instead of full-APK-only distribution |
+| `REQUIRE_SIGNED_MANIFEST` | `false` | `true` makes `MANIFEST_SIGNING_PRIVATE_KEY` mandatory during `publish_release` (fails the release if the key is unset) |
 
 ## 3. Build verification (what fails the pipeline)
 
@@ -215,3 +221,29 @@ Note: releases created with `GITHUB_TOKEN` do not trigger other workflows, so `a
 `scripts/release/{lib,release-manifest,ota-state,parse-eas-update,verify-artifact,verify-deployment,release-notify,lint-repo}.mjs`, `scripts/release/validate-workflows.py`;
 `release-policy.json`; `tests/phase6-release.test.ts`, `tests/phase6-workflows.test.ts`; this document.
 **Modified:** `.github/workflows/app-update.yml`, `.github/workflows/desktop-release.yml`, `src/app/api/health/route.ts` (adds `deployment.commit`), `mobile/UPDATE_SYSTEM.md`.
+
+
+## 12. Self-Hosted Differential APK Update System
+
+Native Android releases now generate and verify binary differential patches alongside the signed APK and separated signed AAB build, allowing Android users to download only the binary delta between their installed signed APK and the new signed APK without depending on Google Play Store.
+
+### Architecture
+1. **Separated Android jobs in `app-update.yml`**:
+   * `android_build`: builds and signs the release APK (`SSE-Vault-<version>.apk`), fetches the immediately previous published release's signed APK, runs `scripts/release/apk-diff.mjs` to generate a compressed `SSEDIFF1` binary patch (`SSE-Vault-<base>-to-<target>.ssediff`), reconstructs the target APK in a clean temporary directory, verifies byte-for-byte equality and SHA-256 against the newly built signed APK, and verifies the reconstructed APK's signing certificate with `apksigner verify`.
+   * `android_aab_build`: runs in parallel with `android_build` to build and sign `SSE-Vault-<version>.aab` for archive/Play distribution without mixing AAB artifacts into direct APK installation.
+   * **Meaningful-savings gate**: a differential patch is published only when it saves at least `PATCH_MIN_SAVINGS_PERCENT`% (default `15%`, configured in `release-policy.json` or repository variables) compared to the full signed APK. Otherwise, the manifest omits the patch and devices download the full signed APK.
+2. **Ed25519 Signed Update Manifest (`scripts/release/manifest-sign.mjs`)**:
+   * `release-manifest.json` includes an `androidUpdate` block containing `packageId`, `targetVersion`, `targetVersionCode`, `minSupportedVersion`, `minSupportedAndroidSdk`, `mandatory`, `releaseNotes`, `releaseTimestamp`, `apk` metadata (`url`, `sha256`, `sizeBytes`, `signingCertSha256`), optional `aab` metadata, `patches[]` (designed to support multi-version patch lists), and `compatibility`.
+   * When `MANIFEST_SIGNING_PRIVATE_KEY` is configured (or required via `REQUIRE_SIGNED_MANIFEST=true`), `publish_release` signs the canonical JSON payload with Ed25519 (strictly separate from the Android APK keystore). `verify_release` verifies the signature against `MANIFEST_SIGNING_PUBLIC_KEY`.
+   * Generate a dedicated keypair locally with `node scripts/release/manifest-sign.mjs keygen`. Never commit the private key.
+3. **Self-Hosted Update Backend**:
+   * `GET /api/apk/latest`: accepts installed client query parameters (`currentVersion`, `currentVersionCode`, `baseApkSha256`, `signingCertSha256`, `packageId`, `androidSdk`, `supportedAlgorithms`), fetches the latest GitHub Release and `release-manifest.json` (zero MongoDB writes), evaluates compatibility via `resolveAndroidUpdatePlan`, and returns `{ release, manifest, updatePlan, availability }`. Set `APK_CDN_BASE_URL` in Vercel/backend env to serve large binaries from a CDN or object storage mirror instead of GitHub Releases directly.
+   * `GET /api/apk/manifest`: returns the verbatim signed `release-manifest.json` so mobile clients can verify its Ed25519 signature without proxy mutation.
+   * `GET /api/apk/download?asset=apk|patch|aab&name=<filename>`: streams allow-listed release binaries (required for private repos; binaries are never stored in MongoDB).
+4. **Expo Android Native Module (`mobile/plugins/updater-android/`)**:
+   * `SseUpdaterModule.kt` inspects the installed signed APK (`sourceDir`, SHA-256, signing cert SHA-256, `versionCode`, Android SDK), verifies Ed25519 manifest signatures (`SseManifestVerifier.kt`), applies streaming `SSEDIFF1` patches (`SseDiffPatcher.kt`) using atomic `.tmp` files, validates reconstructed APK SHA-256 + package ID + version + signing certificate, and triggers Android's `ACTION_INSTALL_PACKAGE` / `FileProvider` flow.
+   * Any patch mismatch, corruption, or verification error cleans up temporary files and automatically falls back to downloading and verifying the full signed APK.
+5. **Rollback & Recovery**:
+   * Android enforces monotonic `versionCode` and signature matching; silent APK downgrades are never promised or attempted.
+   * To halt a bad native release, mark the GitHub release as draft/deleted (stopping new devices from seeing it) and ship a higher-version signed release.
+   * OTA updates remain internally isolated (`mobile/src/ota.tsx`, `ota-rollback.yml`) and never overwrite native differential update state, while presenting a single unified update experience in Settings and the top status bar.

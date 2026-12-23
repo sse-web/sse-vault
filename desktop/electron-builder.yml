@@ -19,6 +19,8 @@ artifactName: "SSE-Vault-${version}-${os}-${arch}.${ext}"
 win:
   target:
     - { target: nsis, arch: [x64, arm64] }
+    - { target: portable, arch: [x64, arm64] }
+    - { target: zip, arch: [x64, arm64] }
   # Code signing: see the docs. Configure via env (CSC_LINK / CSC_KEY_PASSWORD) or Azure Trusted Signing options.
   signAndEditExecutable: true
 nsis:
@@ -46,6 +48,9 @@ linux:
   target:
     - { target: AppImage, arch: [x64, arm64] }
     - { target: deb, arch: [x64, arm64] }
+    - { target: rpm, arch: [x64, arm64] }
+    - { target: zip, arch: [x64, arm64] }
+    - { target: tar.gz, arch: [x64, arm64] }
   maintainer: SSE
   synopsis: SSE Vault password manager
   desktop:

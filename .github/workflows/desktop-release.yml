@@ -62,6 +62,8 @@ jobs:
             desktop/release/*.zip
             desktop/release/*.AppImage
             desktop/release/*.deb
+            desktop/release/*.rpm
+            desktop/release/*.tar.gz
 
   publish:
     needs: build
@@ -86,9 +88,11 @@ jobs:
           count=0
           for f in installers/*; do
             name="$(basename "$f")"
-            case "$name" in *.exe|*.dmg|*.zip|*.AppImage|*.deb) ;; *) continue ;; esac
+            case "$name" in *.exe|*.dmg|*.zip|*.AppImage|*.deb|*.rpm|*.tar.gz) ;; *) continue ;; esac
             case "$name" in *-win-*) plat=windows ;; *-mac-*) plat=macos ;; *-linux-*) plat=linux ;; *) echo "::warning::Skipping $name (unknown platform in file name)"; continue ;; esac
-            node scripts/release/verify-artifact.mjs --file "$f" --kind "${name##*.}" --min-size 1000000
+            kind="${name##*.}"
+            [[ "$name" == *.tar.gz ]] && kind="tar.gz"
+            node scripts/release/verify-artifact.mjs --file "$f" --kind "$kind" --min-size 1000000
             ARGS+=(--artifact "$plat:installer:$f")
             count=$((count + 1))
           done

@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 /**
  * Release manifest: one JSON document per release that says exactly which files
- * belong to it and how to check them.
+ * belong to it, how to check them, and (for Android native releases) differential
+ * patch metadata + Ed25519 signature.
  *
  *   node scripts/release/release-manifest.mjs generate \
- *     --version 2.7.0 --tag v2.7.0 --channel production --commit <sha> --repo owner/name \
+ *     --version 3.0.0 --tag v3.0.0 --channel production --commit <sha> --repo owner/name \
  *     [--notes-file release-notes.md] [--policy release-policy.json] [--run-url <url>] \
- *     --artifact android:apk:release-output/SSE-Vault-2.7.0.apk[:<runtimeVersion>] \
- *     --artifact ios:ipa:release-output/SSE-Vault-2.7.0.ipa[:<runtimeVersion>] \
+ *     [--android-meta release-output/android-build-meta.json] \
+ *     [--sign-key-env MANIFEST_SIGNING_PRIVATE_KEY] \
+ *     --artifact android:apk:release-output/SSE-Vault-3.0.0.apk[:<runtimeVersion>] \
+ *     --artifact android:aab:release-output/SSE-Vault-3.0.0.aab[:<runtimeVersion>] \
+ *     --artifact android:apk-patch:release-output/SSE-Vault-2.9.0-to-3.0.0.ssediff[:<runtimeVersion>] \
+ *     --artifact ios:ipa:release-output/SSE-Vault-3.0.0.ipa[:<runtimeVersion>] \
  *     --out release-output/release-manifest.json
- *   node scripts/release/release-manifest.mjs generate-ota --version ... --channel ... --runtime 2.6.0 \
+ *   node scripts/release/release-manifest.mjs generate-ota --version ... --channel ... --runtime 3.0.0 \
  *     --group <updateGroupId> --platforms android,ios --commit ... --repo ... --out ota-manifest.json
- *   node scripts/release/release-manifest.mjs verify   --manifest f.json --dir release-output
+ *   node scripts/release/release-manifest.mjs verify   --manifest f.json --dir release-output [--public-key-env MANIFEST_SIGNING_PUBLIC_KEY]
  *   node scripts/release/release-manifest.mjs validate --manifest f.json
  *   node scripts/release/release-manifest.mjs checksums --manifest f.json --out SHA256SUMS.txt
  *
@@ -21,10 +26,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SEMVER, compareSemver, fileSize, nowIso, parseArgs, sha256File, sha256Text } from "./lib.mjs";
+import { PATCH_ALGORITHM, PATCH_FORMAT_VERSION } from "./apk-diff.mjs";
+import { SIGNATURE_ALGORITHM, signManifest, verifyManifestSignature } from "./manifest-sign.mjs";
 
 export const SCHEMA_VERSION = 1;
 export const PLATFORMS = ["android", "ios", "windows", "macos", "linux"];
-export const KINDS = ["apk", "ipa", "installer", "ota-update", "checksums"];
+export const KINDS = ["apk", "aab", "apk-patch", "ipa", "installer", "ota-update", "checksums"];
 
 export function loadPolicy(path) {
   if (!path) return { minSupportedVersion: {} };
@@ -48,6 +55,97 @@ export function releaseUrls(repo, tag) {
 }
 
 /**
+ * Build the structured Android update manifest section (supports full APK, archived AAB,
+ * and an extensible array of differential patches).
+ */
+function buildAndroidUpdateBlock({
+  version,
+  date,
+  channel,
+  notesText,
+  policy,
+  items,
+  androidMeta,
+  downloadBase,
+}) {
+  const apkItem = items.find((i) => i.platform === "android" && i.kind === "apk");
+  if (!apkItem) return null;
+
+  const aabItem = items.find((i) => i.platform === "android" && i.kind === "aab") || null;
+  const patchItems = items.filter((i) => i.platform === "android" && i.kind === "apk-patch");
+
+  const metaPatches = Array.isArray(androidMeta?.patches)
+    ? androidMeta.patches
+    : androidMeta?.patch && androidMeta.patch.beneficial
+      ? [androidMeta.patch]
+      : [];
+
+  const patches = [];
+  for (const pm of metaPatches) {
+    const matchedArtifact = patchItems.find((p) => p.filename === pm.patchFilename);
+    if (!matchedArtifact) continue;
+    patches.push({
+      algorithm: pm.algorithm || PATCH_ALGORITHM,
+      formatVersion: Number(pm.formatVersion || PATCH_FORMAT_VERSION),
+      baseVersion: pm.baseVersion,
+      baseVersionCode: typeof pm.baseVersionCode === "number" ? pm.baseVersionCode : null,
+      baseApkSha256: pm.baseApkSha256 || pm.baseSha256,
+      targetVersion: version,
+      targetVersionCode: typeof androidMeta?.versionCode === "number" ? androidMeta.versionCode : null,
+      targetApkSha256: apkItem.sha256,
+      patchFilename: matchedArtifact.filename,
+      patchUrl: `${downloadBase}/${encodeURIComponent(matchedArtifact.filename)}`,
+      patchSha256: matchedArtifact.sha256,
+      patchSizeBytes: matchedArtifact.sizeBytes,
+      fullApkSizeBytes: apkItem.sizeBytes,
+      savingsBytes: Math.max(0, apkItem.sizeBytes - matchedArtifact.sizeBytes),
+      savingsPercent:
+        apkItem.sizeBytes > 0
+          ? Number((((apkItem.sizeBytes - matchedArtifact.sizeBytes) / apkItem.sizeBytes) * 100).toFixed(2))
+          : 0,
+    });
+  }
+
+  return {
+    packageId: androidMeta?.packageId || policy?.android?.packageId || "com.sse.vault",
+    targetVersion: version,
+    targetVersionCode: typeof androidMeta?.versionCode === "number" ? androidMeta.versionCode : null,
+    minSupportedVersion: policyMin(policy, "android"),
+    minSupportedAndroidSdk:
+      typeof androidMeta?.minSupportedAndroidSdk === "number"
+        ? androidMeta.minSupportedAndroidSdk
+        : typeof policy?.android?.minSupportedAndroidSdk === "number"
+          ? policy.android.minSupportedAndroidSdk
+          : 24,
+    mandatory: Boolean(androidMeta?.mandatory ?? policy?.android?.mandatoryUpdate ?? false),
+    releaseNotes: notesText || null,
+    releaseTimestamp: date,
+    apk: {
+      filename: apkItem.filename,
+      url: apkItem.downloadUrl,
+      sha256: apkItem.sha256,
+      sizeBytes: apkItem.sizeBytes,
+      signingCertSha256: androidMeta?.signingCertSha256 || null,
+    },
+    aab: aabItem
+      ? {
+          filename: aabItem.filename,
+          url: aabItem.downloadUrl,
+          sha256: aabItem.sha256,
+          sizeBytes: aabItem.sizeBytes,
+        }
+      : null,
+    patches,
+    compatibility: {
+      supportedAlgorithms: [PATCH_ALGORITHM],
+      signingCertSha256: androidMeta?.signingCertSha256 || null,
+      runtimeVersion: apkItem.runtimeVersion ?? null,
+      channel,
+    },
+  };
+}
+
+/**
  * @param artifacts [{ platform, kind, path, runtimeVersion? }]
  */
 export async function buildManifest({
@@ -61,6 +159,8 @@ export async function buildManifest({
   runUrl = null,
   policy = { minSupportedVersion: {} },
   artifacts,
+  androidMeta = null,
+  signingPrivateKey = null,
 }) {
   const { notesUrl, downloadBase } = releaseUrls(repo, tag);
   const items = [];
@@ -77,7 +177,8 @@ export async function buildManifest({
       downloadUrl: `${downloadBase}/${encodeURIComponent(filename)}`,
     });
   }
-  return {
+
+  const manifest = {
     schemaVersion: SCHEMA_VERSION,
     product: "sse-vault",
     release: {
@@ -92,6 +193,22 @@ export async function buildManifest({
     },
     artifacts: items,
   };
+
+  if (androidMeta) {
+    const androidUpdate = buildAndroidUpdateBlock({
+      version,
+      date,
+      channel,
+      notesText,
+      policy,
+      items,
+      androidMeta,
+      downloadBase,
+    });
+    if (androidUpdate) manifest.androidUpdate = androidUpdate;
+  }
+
+  return signingPrivateKey ? signManifest(manifest, signingPrivateKey) : manifest;
 }
 
 /** OTA updates have no downloadable file; they are identified by their EAS update group. */
@@ -108,9 +225,10 @@ export function buildOtaManifest({
   date = nowIso(),
   policy = { minSupportedVersion: {} },
   runUrl = null,
+  signingPrivateKey = null,
 }) {
   const { notesUrl } = releaseUrls(repo, tag);
-  return {
+  const manifest = {
     schemaVersion: SCHEMA_VERSION,
     product: "sse-vault",
     release: { version, tag, date, channel, commit, type: "ota", notes: { url: notesUrl, sha256: null }, runUrl },
@@ -128,6 +246,7 @@ export function buildOtaManifest({
       downloadUrl: null,
     })),
   };
+  return signingPrivateKey ? signManifest(manifest, signingPrivateKey) : manifest;
 }
 
 export function validateManifest(m) {
@@ -178,6 +297,39 @@ export function validateManifest(m) {
       }
     }
   });
+
+  if (m.androidUpdate != null) {
+    const au = m.androidUpdate;
+    if (typeof au !== "object") {
+      err("androidUpdate must be an object");
+    } else {
+      if (!au.packageId || typeof au.packageId !== "string") err("androidUpdate.packageId is required");
+      if (!SEMVER.test(au.targetVersion ?? "")) err("androidUpdate.targetVersion must be x.y.z");
+      if (!au.apk || typeof au.apk.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(au.apk.sha256)) {
+        err("androidUpdate.apk.sha256 must be 64 hex chars");
+      }
+      if (Array.isArray(au.patches)) {
+        au.patches.forEach((p, idx) => {
+          const at = `androidUpdate.patches[${idx}]`;
+          if (!SEMVER.test(p.baseVersion ?? "")) err(`${at}.baseVersion must be x.y.z`);
+          if (!/^[0-9a-f]{64}$/.test(p.baseApkSha256 ?? "")) err(`${at}.baseApkSha256 must be 64 hex chars`);
+          if (!/^[0-9a-f]{64}$/.test(p.targetApkSha256 ?? "")) err(`${at}.targetApkSha256 must be 64 hex chars`);
+          if (!/^[0-9a-f]{64}$/.test(p.patchSha256 ?? "")) err(`${at}.patchSha256 must be 64 hex chars`);
+          if (!Number.isInteger(p.patchSizeBytes) || p.patchSizeBytes <= 0) err(`${at}.patchSizeBytes must be positive`);
+        });
+      }
+    }
+  }
+
+  if (m.signature != null) {
+    if (typeof m.signature !== "object") {
+      err("signature must be an object");
+    } else {
+      if (m.signature.algorithm !== SIGNATURE_ALGORITHM) err(`signature.algorithm must be ${SIGNATURE_ALGORITHM}`);
+      if (typeof m.signature.value !== "string" || !m.signature.value) err("signature.value is required");
+    }
+  }
+
   return errors;
 }
 
@@ -210,7 +362,7 @@ export function checksumsText(m) {
 
 /* ------------------------------------ CLI ------------------------------------ */
 async function main() {
-  const args = parseArgs(process.argv.slice(2), { multi: ["artifact"] });
+  const args = parseArgs(process.argv.slice(2), { multi: ["artifact"], bool: ["require-signature"] });
   const cmd = args._[0];
   const read = () => JSON.parse(readFileSync(args.manifest, "utf8"));
 
@@ -227,6 +379,21 @@ async function main() {
         notesText = null;
       }
     }
+    let androidMeta = null;
+    if (args["android-meta"]) {
+      try {
+        androidMeta = JSON.parse(readFileSync(args["android-meta"], "utf8"));
+      } catch {
+        androidMeta = null;
+      }
+    }
+    const signEnv = args["sign-key-env"];
+    const signingPrivateKey = signEnv ? process.env[signEnv] || null : null;
+    if (args["require-signature"] && !signingPrivateKey) {
+      console.error(`Manifest signing required, but ${signEnv || "signing key"} is not set.`);
+      process.exit(1);
+    }
+
     const manifest = await buildManifest({
       version: args.version,
       tag: args.tag || `v${args.version}`,
@@ -237,6 +404,8 @@ async function main() {
       runUrl: args["run-url"] || null,
       policy: loadPolicy(args.policy),
       artifacts,
+      androidMeta,
+      signingPrivateKey,
     });
     const errors = validateManifest(manifest);
     if (errors.length) {
@@ -244,12 +413,15 @@ async function main() {
       process.exit(1);
     }
     writeFileSync(args.out, JSON.stringify(manifest, null, 2) + "\n");
-    console.log(`Wrote ${args.out} (${manifest.artifacts.length} artifact(s)).`);
+    const sigMsg = manifest.signature ? ` [signed ${manifest.signature.algorithm}:${manifest.signature.keyId}]` : "";
+    console.log(`Wrote ${args.out} (${manifest.artifacts.length} artifact(s))${sigMsg}.`);
   } else if (cmd === "generate-ota") {
     const platforms = String(args.platforms || "android").split(",").map((s) => s.trim()).filter(Boolean);
     const updateIds = Object.fromEntries(
       String(args["update-ids"] || "").split(",").filter(Boolean).map((p) => p.split("="))
     );
+    const signEnv = args["sign-key-env"];
+    const signingPrivateKey = signEnv ? process.env[signEnv] || null : null;
     const manifest = buildOtaManifest({
       version: args.version,
       channel: args.channel || "production",
@@ -262,6 +434,7 @@ async function main() {
       tag: args.tag || `ota-v${args.version}`,
       policy: loadPolicy(args.policy),
       runUrl: args["run-url"] || null,
+      signingPrivateKey,
     });
     const errors = validateManifest(manifest);
     if (errors.length) {
@@ -274,6 +447,15 @@ async function main() {
     const m = read();
     const errors = validateManifest(m);
     if (cmd === "verify" && !errors.length) errors.push(...(await verifyManifestFiles(m, args.dir)));
+    const pubKey =
+      args["public-key"] ||
+      (args["public-key-env"] ? process.env[args["public-key-env"]] : null);
+    if (pubKey) {
+      const sigRes = verifyManifestSignature(m, pubKey);
+      if (!sigRes.valid) errors.push(`signature: ${sigRes.reason}`);
+    } else if (args["require-signature"] && !m.signature) {
+      errors.push("signature: manifest is unsigned");
+    }
     if (errors.length) {
       console.error(`Manifest check FAILED:\n- ${errors.join("\n- ")}`);
       process.exit(1);

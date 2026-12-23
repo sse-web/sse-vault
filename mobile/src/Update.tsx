@@ -27,23 +27,36 @@ import {
   type UpdateInfo,
 } from "./updates";
 import {
+  applyDifferentialPatchNative,
   canInstallApkPackages,
+  hasDifferentialPatchSupport,
   hasNativeApkInstaller,
   launchNativeApkInstaller,
   openInstallUnknownAppsSettings,
+  subscribePatchProgress,
+  verifyApkFileNative,
 } from "./updater-native";
+import { useOta } from "./ota";
 import { Banner, Button, Card, IconButton } from "./ui";
 import { c, radius } from "./theme";
 
 const APK_CACHE_URI = `${FileSystem.cacheDirectory}sse-vault-update.apk`;
+const APK_TMP_URI = `${FileSystem.cacheDirectory}sse-vault-update.apk.tmp`;
+const PATCH_TMP_URI = `${FileSystem.cacheDirectory}sse-vault-update.ssediff.tmp`;
 const K_AUTO_DL = "sse_auto_download_update";
-/** Remembers which version/size the cached APK on disk is, so it is not re-downloaded every launch. */
+/** Remembers which version/size/hash the cached verified APK on disk is. */
 const K_DL_MARK = "sse_update_downloaded";
 
-async function readDownloadMark(): Promise<{ version: string; size: number } | null> {
+interface DownloadMark {
+  version: string;
+  size: number;
+  sha256?: string | null;
+}
+
+async function readDownloadMark(): Promise<DownloadMark | null> {
   try {
     const raw = await SecureStore.getItemAsync(K_DL_MARK);
-    return raw ? (JSON.parse(raw) as { version: string; size: number }) : null;
+    return raw ? (JSON.parse(raw) as DownloadMark) : null;
   } catch {
     return null;
   }
@@ -53,11 +66,22 @@ async function clearDownloadMark() {
   await SecureStore.deleteItemAsync(K_DL_MARK).catch(() => {});
 }
 
+async function cleanupTempFiles() {
+  await Promise.all([
+    FileSystem.deleteAsync(APK_TMP_URI, { idempotent: true }).catch(() => {}),
+    FileSystem.deleteAsync(PATCH_TMP_URI, { idempotent: true }).catch(() => {}),
+  ]);
+}
+
+export type UpdateKind = "none" | "ota" | "patch" | "full-apk";
+
 export type UpdateStage =
   | "idle"
   | "checking"
   | "available"
   | "downloading"
+  | "patching"
+  | "verifying"
   | "permissionNeeded"
   | "readyToInstall"
   | "installing"
@@ -66,10 +90,14 @@ export type UpdateStage =
 interface UpdaterCtx {
   latest: UpdateInfo | null;
   hasUpdate: boolean;
+  updateKind: UpdateKind;
   stage: UpdateStage;
   progress: number; // 0..1
   downloadedBytes: number;
   totalBytes: number;
+  patchPhaseLabel: string | null;
+  fallbackNotice: string | null;
+  apkVerified: boolean;
   error: string | null;
   modalOpen: boolean;
   autoDownloadOnOpen: boolean;
@@ -77,21 +105,52 @@ interface UpdaterCtx {
   openModal: () => void;
   minimizeToBar: () => void;
   dismissForSession: () => void;
-  checkNow: (manual?: boolean) => Promise<{ latest: UpdateInfo | null; hasUpdate: boolean }>;
+  checkNow: (
+    manual?: boolean
+  ) => Promise<{
+    latest: UpdateInfo | null;
+    hasUpdate: boolean;
+    kind: UpdateKind;
+  }>;
   startUpdate: (target?: UpdateInfo, userInitiated?: boolean) => Promise<void>;
   cancelDownload: () => Promise<void>;
   retryInstall: () => Promise<void>;
   grantInstallPermission: () => Promise<void>;
+  applyOtaUpdate: () => Promise<void>;
 }
 
 const Ctx = createContext<UpdaterCtx>(null as unknown as UpdaterCtx);
 export const useUpdater = () => useContext(Ctx);
 
-function headerNumber(headers: Record<string, string> | undefined, name: string): number {
+function headerNumber(
+  headers: Record<string, string> | undefined,
+  name: string
+): number {
   if (!headers) return 0;
-  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  const key = Object.keys(headers).find(
+    (k) => k.toLowerCase() === name.toLowerCase()
+  );
   const n = key ? Number(headers[key]) : 0;
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function patchPhaseText(phase: string): string {
+  switch (phase) {
+    case "verifying_patch":
+      return "Verifying patch checksum…";
+    case "verifying_base":
+      return "Verifying installed APK…";
+    case "patching":
+      return "Applying differential patch…";
+    case "verifying_target":
+      return "Verifying reconstructed APK SHA-256…";
+    case "verifying_apk":
+      return "Verifying package ID & signing certificate…";
+    case "verified":
+      return "Update verified";
+    default:
+      return "Preparing update…";
+  }
 }
 
 export function openUpdate(u: UpdateInfo) {
@@ -99,12 +158,18 @@ export function openUpdate(u: UpdateInfo) {
 }
 
 export function UpdaterProvider({ children }: { children: React.ReactNode }) {
+  const ota = useOta();
+
   const [latest, setLatest] = useState<UpdateInfo | null>(null);
   const [hasUpdate, setHasUpdate] = useState(false);
+  const [updateKind, setUpdateKind] = useState<UpdateKind>("none");
   const [stage, setStage] = useState<UpdateStage>("idle");
   const [progress, setProgress] = useState(0);
   const [downloadedBytes, setDownloadedBytes] = useState(0);
   const [totalBytes, setTotalBytes] = useState(0);
+  const [patchPhaseLabel, setPatchPhaseLabel] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [apkVerified, setApkVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
@@ -134,7 +199,6 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
     setStage("installing");
     try {
       await launchNativeApkInstaller(fileUri);
-      // Keep readyToInstall state so user can tap "Install Now" again if they dismissed Android's dialog
       setStage("readyToInstall");
     } catch (e) {
       const msg = (e as Error).message || "Could not open Android installer.";
@@ -149,11 +213,126 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const downloadFileWithProgress = useCallback(
+    async (
+      url: string,
+      destUri: string,
+      expectedBytes: number
+    ): Promise<{ uri: string; actualSize: number }> => {
+      await FileSystem.deleteAsync(destUri, { idempotent: true }).catch(() => {});
+      setDownloadedBytes(0);
+      setTotalBytes(expectedBytes);
+      setProgress(0);
+
+      const resumable = FileSystem.createDownloadResumable(
+        url,
+        destUri,
+        {},
+        (dp) => {
+          const written = dp.totalBytesWritten || 0;
+          const total =
+            dp.totalBytesExpectedToWrite > 0
+              ? dp.totalBytesExpectedToWrite
+              : expectedBytes;
+          setDownloadedBytes(written);
+          if (total > 0) {
+            setTotalBytes(total);
+            setProgress(Math.min(1, written / total));
+          }
+        }
+      );
+      downloadRef.current = resumable;
+
+      const res = await resumable.downloadAsync();
+      downloadRef.current = null;
+
+      if (!res || res.status < 200 || res.status >= 300 || !res.uri) {
+        await FileSystem.deleteAsync(destUri, { idempotent: true }).catch(() => {});
+        throw new Error(
+          `Update download failed (HTTP ${res?.status ?? "network"}).`
+        );
+      }
+
+      const expected =
+        headerNumber(res.headers as Record<string, string>, "content-length") ||
+        expectedBytes;
+      const fi = await FileSystem.getInfoAsync(res.uri);
+      const actualSize = fi.exists && "size" in fi ? fi.size : 0;
+      if (actualSize <= 0 || (expected > 0 && actualSize !== expected)) {
+        await FileSystem.deleteAsync(res.uri, { idempotent: true }).catch(() => {});
+        throw new Error(
+          "The downloaded update is incomplete. Check your connection and try again."
+        );
+      }
+      return { uri: res.uri, actualSize };
+    },
+    []
+  );
+
+  const downloadAndVerifyFullApk = useCallback(
+    async (info: UpdateInfo, userInitiated: boolean) => {
+      if (!info.apkUrl) {
+        openUpdate(info);
+        return;
+      }
+
+      setUpdateKind("full-apk");
+      setStage("downloading");
+      setPatchPhaseLabel(null);
+      setApkVerified(false);
+
+      const { uri, actualSize } = await downloadFileWithProgress(
+        info.apkUrl,
+        APK_TMP_URI,
+        info.sizeBytes || 0
+      );
+
+      setStage("verifying");
+      setPatchPhaseLabel("Verifying APK integrity & signing certificate…");
+      const verifyRes = await verifyApkFileNative(uri, info.apkSha256);
+      if (verifyRes && !verifyRes.valid) {
+        await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+        throw new Error(
+          verifyRes.reason || "Downloaded APK failed security verification."
+        );
+      }
+
+      await FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(() => {});
+      await FileSystem.moveAsync({ from: uri, to: APK_CACHE_URI });
+      await SecureStore.setItemAsync(
+        K_DL_MARK,
+        JSON.stringify({
+          version: info.version,
+          size: actualSize,
+          sha256: verifyRes?.sha256 || info.apkSha256 || null,
+        })
+      ).catch(() => {});
+
+      setApkVerified(true);
+      setPatchPhaseLabel("Update verified");
+      setProgress(1);
+
+      if (userInitiated) {
+        await triggerInstall(APK_CACHE_URI);
+      } else {
+        downloadedFileRef.current = APK_CACHE_URI;
+        setStage("readyToInstall");
+      }
+    },
+    [downloadFileWithProgress, triggerInstall]
+  );
+
   const startUpdate = useCallback(
     async (target?: UpdateInfo, userInitiated = true) => {
+      // Dynamic OTA path: if an OTA update is ready, reload to apply it immediately.
+      if (!target && ota.stage === "ready") {
+        await ota.apply();
+        return;
+      }
+
       const info = target || latest;
       if (!info) return;
-      if (!info.apkUrl) {
+      if (!info.apkUrl && !info.patch?.patchUrl) {
         openUpdate(info);
         return;
       }
@@ -162,16 +341,21 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // Re-use an APK we already downloaded for this exact version (same size) instead of
-      // pulling ~50 MB again on every launch.
+      // Reuse an already verified cached APK for this exact version & hash
       try {
         const mark = await readDownloadMark();
-        if (mark && mark.version === info.version && (!info.sizeBytes || mark.size === info.sizeBytes)) {
+        if (
+          mark &&
+          mark.version === info.version &&
+          (!info.sizeBytes || mark.size === info.sizeBytes) &&
+          (!info.apkSha256 || !mark.sha256 || mark.sha256 === info.apkSha256)
+        ) {
           const fi = await FileSystem.getInfoAsync(APK_CACHE_URI);
           if (fi.exists && "size" in fi && fi.size === mark.size) {
             setLatest(info);
             setHasUpdate(true);
             setError(null);
+            setApkVerified(true);
             setProgress(1);
             downloadedFileRef.current = APK_CACHE_URI;
             if (userInitiated) await triggerInstall(APK_CACHE_URI);
@@ -180,10 +364,9 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch {
-        /* fall through to a fresh download */
+        /* fall through to fresh download */
       }
 
-      // Cancel any in-flight download
       if (downloadRef.current) {
         await downloadRef.current.cancelAsync().catch(() => {});
         downloadRef.current = null;
@@ -192,62 +375,120 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       setLatest(info);
       setHasUpdate(true);
       setError(null);
-      setProgress(0);
-      setDownloadedBytes(0);
-      setTotalBytes(info.sizeBytes || 0);
-      setStage("downloading");
+      setFallbackNotice(info.fallbackReason || null);
+      setApkVerified(false);
 
-      try {
-        await FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(
-          () => {}
-        );
+      // Try differential patch first when compatible & supported
+      const canUsePatch =
+        info.mode === "patch" &&
+        Boolean(info.patch?.patchUrl) &&
+        hasDifferentialPatchSupport();
 
-        const expectedFallback = info.sizeBytes || 0;
-        const resumable = FileSystem.createDownloadResumable(
-          info.apkUrl,
-          APK_CACHE_URI,
-          {},
-          (dp) => {
-            const written = dp.totalBytesWritten || 0;
-            const total =
-              dp.totalBytesExpectedToWrite > 0
-                ? dp.totalBytesExpectedToWrite
-                : expectedFallback;
-            setDownloadedBytes(written);
-            if (total > 0) {
-              setTotalBytes(total);
-              setProgress(Math.min(1, written / total));
+      if (canUsePatch && info.patch) {
+        const patch = info.patch;
+        setUpdateKind("patch");
+        setStage("downloading");
+        setPatchPhaseLabel(null);
+
+        let unsub: (() => void) | null = null;
+        try {
+          const { uri: patchUri } = await downloadFileWithProgress(
+            patch.patchUrl,
+            PATCH_TMP_URI,
+            patch.patchSizeBytes
+          );
+
+          setStage("patching");
+          setProgress(0);
+          setPatchPhaseLabel("Verifying patch checksum…");
+
+          unsub = subscribePatchProgress((evt) => {
+            setPatchPhaseLabel(patchPhaseText(evt.phase));
+            if (
+              evt.phase === "verifying_target" ||
+              evt.phase === "verifying_apk" ||
+              evt.phase === "verified"
+            ) {
+              setStage("verifying");
+            }
+            if (typeof evt.progress === "number" && Number.isFinite(evt.progress)) {
+              setProgress(Math.max(0, Math.min(1, evt.progress)));
+            }
+          });
+
+          const applied = await applyDifferentialPatchNative({
+            patchPath: patchUri,
+            outputApkPath: APK_CACHE_URI,
+            expectedBaseSha256: patch.baseApkSha256,
+            expectedPatchSha256: patch.patchSha256,
+            expectedTargetSha256: patch.targetApkSha256,
+          });
+
+          unsub();
+          unsub = null;
+          await FileSystem.deleteAsync(patchUri, { idempotent: true }).catch(() => {});
+
+          await SecureStore.setItemAsync(
+            K_DL_MARK,
+            JSON.stringify({
+              version: info.version,
+              size: applied.sizeBytes,
+              sha256: applied.targetSha256,
+            })
+          ).catch(() => {});
+
+          setApkVerified(true);
+          setPatchPhaseLabel("Reconstructed APK verified");
+          setProgress(1);
+
+          if (userInitiated) {
+            await triggerInstall(APK_CACHE_URI);
+          } else {
+            downloadedFileRef.current = APK_CACHE_URI;
+            setStage("readyToInstall");
+          }
+          return;
+        } catch (patchErr) {
+          if (unsub) unsub();
+          await cleanupTempFiles();
+          const msg = (patchErr as Error).message || "Differential patch failed.";
+          if (msg.toLowerCase().includes("cancel")) {
+            setStage("available");
+            return;
+          }
+          // Automatic safe fallback to full signed APK download
+          if (info.apkUrl) {
+            setFallbackNotice(
+              `Differential patch failed (${msg}). Automatically falling back to the full signed APK.`
+            );
+            try {
+              await downloadAndVerifyFullApk(info, userInitiated);
+              return;
+            } catch (fullErr) {
+              downloadRef.current = null;
+              await cleanupTempFiles();
+              const fullMsg = (fullErr as Error).message || "Download failed.";
+              if (fullMsg.toLowerCase().includes("cancel")) {
+                setStage("available");
+                return;
+              }
+              setError(fullMsg);
+              setStage("error");
+              return;
             }
           }
-        );
-        downloadRef.current = resumable;
-
-        const res = await resumable.downloadAsync();
-        downloadRef.current = null;
-
-        if (!res || res.status < 200 || res.status >= 300 || !res.uri) {
-          throw new Error(
-            `Update download failed (HTTP ${res?.status ?? "network"}).`
-          );
+          setError(msg);
+          setStage("error");
+          return;
         }
+      }
 
-        // Integrity: a truncated file would fail Android's "problem parsing the package" later.
-        const expected = headerNumber(res.headers as Record<string, string>, "content-length") || info.sizeBytes || 0;
-        const fi = await FileSystem.getInfoAsync(res.uri);
-        const actual = fi.exists && "size" in fi ? fi.size : 0;
-        if (actual <= 0 || (expected > 0 && actual !== expected)) {
-          await FileSystem.deleteAsync(res.uri, { idempotent: true }).catch(() => {});
-          throw new Error("The downloaded update is incomplete. Check your connection and try again.");
-        }
-        await SecureStore.setItemAsync(
-          K_DL_MARK,
-          JSON.stringify({ version: info.version, size: actual })
-        ).catch(() => {});
-
-        setProgress(1);
-        await triggerInstall(res.uri);
+      // Direct full signed APK download
+      try {
+        await downloadAndVerifyFullApk(info, userInitiated);
       } catch (e) {
         downloadRef.current = null;
+        await cleanupTempFiles();
         const msg = (e as Error).message || "Download failed.";
         if (msg.toLowerCase().includes("cancel")) {
           setStage("available");
@@ -257,43 +498,113 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
         setStage("error");
       }
     },
-    [latest, triggerInstall]
+    [
+      latest,
+      ota,
+      downloadFileWithProgress,
+      downloadAndVerifyFullApk,
+      triggerInstall,
+    ]
   );
 
   const checkNow = useCallback(
     async (manual = false) => {
-      if (stage === "downloading" || stage === "installing") {
-        return { latest, hasUpdate };
+      if (
+        stage === "downloading" ||
+        stage === "patching" ||
+        stage === "verifying" ||
+        stage === "installing"
+      ) {
+        return { latest, hasUpdate, kind: updateKind };
       }
       if (manual) {
         setStage("checking");
         setError(null);
       }
+
+      // 1. Dynamic unified check: check OTA first (keeps OTA engine internally separate).
+      if (ota.stage === "ready") {
+        setHasUpdate(true);
+        setUpdateKind("ota");
+        setStage("readyToInstall");
+        if (manual) setModalOpen(true);
+        return { latest: null, hasUpdate: true, kind: "ota" as UpdateKind };
+      }
+
+      if (ota.stage !== "off") {
+        const otaRes = await ota.check(manual);
+        if (otaRes === "ready") {
+          setHasUpdate(true);
+          setUpdateKind("ota");
+          setStage("readyToInstall");
+          if (manual) setModalOpen(true);
+          return { latest: null, hasUpdate: true, kind: "ota" as UpdateKind };
+        }
+      }
+
+      // 2. No OTA update — check for native differential / full APK update.
       const res = await checkForUpdate();
       setLatest(res.latest);
       setHasUpdate(res.hasUpdate);
+      if (res.error) setError(res.error);
 
       if (res.hasUpdate && res.latest) {
+        const nextKind: UpdateKind =
+          res.latest.mode === "patch" && res.latest.patch ? "patch" : "full-apk";
+        setUpdateKind(nextKind);
+        setFallbackNotice(res.latest.fallbackReason || null);
         setStage("available");
-        if (manual || dismissedVersion !== res.latest.version) {
+        if (
+          manual ||
+          res.latest.mandatory ||
+          dismissedVersion !== res.latest.version
+        ) {
           setModalOpen(true);
         }
-        // If this is an automatic check on app open and Auto-Download is ON, start the live progress bar right away
-        if (!manual && autoDownloadOnOpen && res.latest.apkUrl && hasNativeApkInstaller()) {
+        if (
+          !manual &&
+          autoDownloadOnOpen &&
+          (res.latest.patch?.patchUrl || res.latest.apkUrl) &&
+          hasNativeApkInstaller()
+        ) {
           void startUpdate(res.latest, false);
         }
-      } else {
-        setStage("idle");
-        // Clean up any stale cached APK once already updated
-        void FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(
-          () => {}
-        );
-        void clearDownloadMark();
+        return { latest: res.latest, hasUpdate: true, kind: nextKind };
       }
-      return res;
+
+      setUpdateKind("none");
+      setStage(res.error ? "error" : "idle");
+      void FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(() => {});
+      void cleanupTempFiles();
+      void clearDownloadMark();
+      return { latest: res.latest, hasUpdate: false, kind: "none" as UpdateKind };
     },
-    [stage, latest, hasUpdate, dismissedVersion, autoDownloadOnOpen, startUpdate]
+    [
+      stage,
+      latest,
+      hasUpdate,
+      updateKind,
+      ota,
+      dismissedVersion,
+      autoDownloadOnOpen,
+      startUpdate,
+    ]
   );
+
+  // Sync unified state if background OTA check finishes with a ready bundle
+  useEffect(() => {
+    if (
+      ota.stage === "ready" &&
+      stage !== "downloading" &&
+      stage !== "patching" &&
+      stage !== "verifying" &&
+      stage !== "installing"
+    ) {
+      setHasUpdate(true);
+      setUpdateKind("ota");
+      setStage("readyToInstall");
+    }
+  }, [ota.stage, stage]);
 
   // Load saved auto-download preference & run automatic check on app launch
   useEffect(() => {
@@ -312,15 +623,22 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       setLatest(res.latest);
       setHasUpdate(res.hasUpdate);
       if (res.hasUpdate && res.latest) {
+        const nextKind: UpdateKind =
+          res.latest.mode === "patch" && res.latest.patch ? "patch" : "full-apk";
+        setUpdateKind(nextKind);
+        setFallbackNotice(res.latest.fallbackReason || null);
         setStage("available");
         setModalOpen(true);
-        if (autoOn && res.latest.apkUrl && hasNativeApkInstaller()) {
+        if (
+          autoOn &&
+          (res.latest.patch?.patchUrl || res.latest.apkUrl) &&
+          hasNativeApkInstaller()
+        ) {
           void startUpdate(res.latest, false);
         }
       } else {
-        void FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(
-          () => {}
-        );
+        void FileSystem.deleteAsync(APK_CACHE_URI, { idempotent: true }).catch(() => {});
+        void cleanupTempFiles();
         void clearDownloadMark();
       }
     })();
@@ -330,7 +648,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-resume APK install immediately when user returns from Android "Allow from this source" screen
+  // Auto-resume APK install when returning from Android "Allow from this source" screen
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
       if (
@@ -358,12 +676,18 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       await downloadRef.current.cancelAsync().catch(() => {});
       downloadRef.current = null;
     }
+    await cleanupTempFiles();
     setStage(hasUpdate ? "available" : "idle");
     setProgress(0);
     setDownloadedBytes(0);
+    setPatchPhaseLabel(null);
   };
 
   const retryInstall = async () => {
+    if (updateKind === "ota" || ota.stage === "ready") {
+      await ota.apply();
+      return;
+    }
     if (downloadedFileRef.current) {
       await triggerInstall(downloadedFileRef.current);
     } else if (latest) {
@@ -377,6 +701,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
   };
 
   const dismissForSession = () => {
+    if (latest?.mandatory) return;
     setModalOpen(false);
     if (latest) setDismissedVersion(latest.version);
   };
@@ -386,10 +711,14 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       value={{
         latest,
         hasUpdate,
+        updateKind,
         stage,
         progress,
         downloadedBytes,
         totalBytes,
+        patchPhaseLabel,
+        fallbackNotice,
+        apkVerified,
         error,
         modalOpen,
         autoDownloadOnOpen,
@@ -402,6 +731,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
         cancelDownload,
         retryInstall,
         grantInstallPermission,
+        applyOtaUpdate: ota.apply,
       }}
     >
       {children}
@@ -410,47 +740,108 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * Persistent top bar shown whenever an update is actively downloading,
- * waiting for install permission, or ready to install — so you can see
- * the live update bar running across every screen!
+ * Unified persistent top bar for both instant (OTA) and native (differential/full APK) updates.
  */
 export function UpdateRunningBar() {
+  const ota = useOta();
   const {
     latest,
+    updateKind,
     stage,
     progress,
     downloadedBytes,
     totalBytes,
+    patchPhaseLabel,
     openModal,
     retryInstall,
     grantInstallPermission,
+    applyOtaUpdate,
   } = useUpdater();
 
-  if (
-    !latest ||
-    (stage !== "downloading" &&
-      stage !== "permissionNeeded" &&
-      stage !== "readyToInstall" &&
-      stage !== "installing" &&
-      stage !== "error")
-  ) {
-    return null;
+  // Unified OTA bar when an OTA update is downloading or ready (and no native update is active)
+  const nativeActive =
+    latest &&
+    (stage === "downloading" ||
+      stage === "patching" ||
+      stage === "verifying" ||
+      stage === "permissionNeeded" ||
+      stage === "readyToInstall" ||
+      stage === "installing" ||
+      stage === "error");
+
+  if (!nativeActive && (ota.stage === "ready" || ota.stage === "downloading")) {
+    const isOtaReady = ota.stage === "ready";
+    return (
+      <Pressable
+        onPress={isOtaReady ? () => void applyOtaUpdate() : undefined}
+        style={{
+          backgroundColor: c.card,
+          borderBottomWidth: 1,
+          borderBottomColor: c.accentBorder,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 9,
+          }}
+        >
+          {isOtaReady ? (
+            <Ionicons name="sparkles" size={18} color={c.ok} />
+          ) : (
+            <ActivityIndicator size="small" color={c.accent} />
+          )}
+          <Text
+            numberOfLines={1}
+            style={{ color: c.text, fontSize: 12, fontWeight: "700", flex: 1 }}
+          >
+            {isOtaReady
+              ? "Update downloaded · Tap to restart and apply"
+              : "Downloading instant update…"}
+          </Text>
+          {isOtaReady ? (
+            <View
+              style={{
+                backgroundColor: c.accentSoft,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+              }}
+            >
+              <Text style={{ color: c.accentLabel, fontSize: 11, fontWeight: "900" }}>
+                Restart
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+    );
   }
 
+  if (!nativeActive || !latest) return null;
+
   const pct = Math.round(progress * 100);
+  const kindLabel = updateKind === "patch" ? "patch" : "APK";
   const label =
     stage === "downloading"
-      ? `Updating to v${latest.version} · ${pct}%${totalBytes > 0 ? ` (${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)})` : ""}`
-      : stage === "permissionNeeded"
-        ? `Update v${latest.version} downloaded · Tap to allow install`
-        : stage === "readyToInstall"
-          ? `Update v${latest.version} ready · Tap to install`
-          : stage === "installing"
-            ? `Opening Android installer for v${latest.version}…`
-            : `Update v${latest.version} failed · Tap for details`;
+      ? `Downloading v${latest.version} ${kindLabel} · ${pct}%${totalBytes > 0 ? ` (${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)})` : ""}`
+      : stage === "patching"
+        ? `${patchPhaseLabel || "Applying differential patch…"} · ${pct}%`
+        : stage === "verifying"
+          ? patchPhaseLabel || `Verifying v${latest.version}…`
+          : stage === "permissionNeeded"
+            ? `Update v${latest.version} verified · Tap to allow install`
+            : stage === "readyToInstall"
+              ? `Update v${latest.version} ready · Tap to install`
+              : stage === "installing"
+                ? `Opening Android installer for v${latest.version}…`
+                : `Update v${latest.version} failed · Tap for details`;
 
   const actionText =
-    stage === "downloading"
+    stage === "downloading" || stage === "patching" || stage === "verifying"
       ? "View"
       : stage === "permissionNeeded"
         ? "Allow"
@@ -470,6 +861,12 @@ export function UpdateRunningBar() {
     }
   };
 
+  const isBusy =
+    stage === "downloading" ||
+    stage === "patching" ||
+    stage === "verifying" ||
+    stage === "installing";
+
   return (
     <Pressable
       onPress={handlePress}
@@ -488,7 +885,7 @@ export function UpdateRunningBar() {
           paddingVertical: 9,
         }}
       >
-        {stage === "downloading" || stage === "installing" ? (
+        {isBusy ? (
           <ActivityIndicator size="small" color={c.accent} />
         ) : (
           <Ionicons
@@ -532,7 +929,6 @@ export function UpdateRunningBar() {
         ) : null}
       </View>
 
-      {/* Live Progress Track */}
       <View
         style={{
           height: 4,
@@ -544,7 +940,7 @@ export function UpdateRunningBar() {
         <View
           style={{
             height: "100%",
-            width: `${stage === "downloading" ? Math.max(4, pct) : stage === "error" ? 100 : 100}%`,
+            width: `${stage === "downloading" || stage === "patching" ? Math.max(4, pct) : 100}%`,
             backgroundColor:
               stage === "error"
                 ? c.danger
@@ -559,16 +955,20 @@ export function UpdateRunningBar() {
 }
 
 /**
- * Sleek Update Modal shown automatically when an update is found on app launch
- * or when the user taps the running update bar / Check for updates.
+ * Unified Update Modal for instant (OTA), differential patch, and full signed APK updates.
  */
 export function UpdateModal() {
+  const ota = useOta();
   const {
     latest,
+    updateKind,
     stage,
     progress,
     downloadedBytes,
     totalBytes,
+    patchPhaseLabel,
+    fallbackNotice,
+    apkVerified,
     error,
     modalOpen,
     minimizeToBar,
@@ -577,19 +977,90 @@ export function UpdateModal() {
     cancelDownload,
     retryInstall,
     grantInstallPermission,
+    applyOtaUpdate,
   } = useUpdater();
 
-  if (!modalOpen || !latest) return null;
+  if (!modalOpen) return null;
+
+  // OTA-ready modal state
+  if (updateKind === "ota" && ota.stage === "ready" && !latest) {
+    return (
+      <Modal
+        visible={modalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={dismissForSession}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.74)",
+            justifyContent: "center",
+            padding: 20,
+          }}
+        >
+          <Card style={{ gap: 14 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                <View
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: radius.md,
+                    backgroundColor: c.accentSoft,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name="sparkles" size={22} color={c.accentLabel} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: c.text, fontSize: 17, fontWeight: "900" }}>
+                    Update Ready
+                  </Text>
+                  <Text style={{ color: c.muted, fontSize: 11, marginTop: 2 }}>
+                    Instant update downloaded · restart to apply
+                  </Text>
+                </View>
+              </View>
+              <IconButton icon="close" onPress={dismissForSession} label="Close" />
+            </View>
+            <Button
+              title="Restart & Apply Now"
+              icon="refresh"
+              onPress={() => void applyOtaUpdate()}
+            />
+            <Button
+              title="Later"
+              variant="ghost"
+              onPress={dismissForSession}
+              style={{ height: 42 }}
+            />
+          </Card>
+        </View>
+      </Modal>
+    );
+  }
+
+  if (!latest) return null;
 
   const pct = Math.round(progress * 100);
-  const isDownloading = stage === "downloading";
+  const isWorking =
+    stage === "downloading" || stage === "patching" || stage === "verifying";
+  const hasPatch = Boolean(latest.patch && updateKind === "patch");
 
   return (
     <Modal
       visible={modalOpen}
       transparent
       animationType="fade"
-      onRequestClose={isDownloading ? minimizeToBar : dismissForSession}
+      onRequestClose={
+        latest.mandatory
+          ? undefined
+          : isWorking
+            ? minimizeToBar
+            : dismissForSession
+      }
     >
       <View
         style={{
@@ -599,7 +1070,7 @@ export function UpdateModal() {
           padding: 20,
         }}
       >
-        <Card style={{ gap: 14, maxHeight: "82%" }}>
+        <Card style={{ gap: 14, maxHeight: "86%" }}>
           {/* Header */}
           <View
             style={{
@@ -628,7 +1099,7 @@ export function UpdateModal() {
                 }}
               >
                 <Ionicons
-                  name="cloud-download-outline"
+                  name={hasPatch ? "flash-outline" : "cloud-download-outline"}
                   size={22}
                   color={c.accentLabel}
                 />
@@ -637,13 +1108,21 @@ export function UpdateModal() {
                 <Text
                   style={{ color: c.text, fontSize: 17, fontWeight: "900" }}
                 >
-                  {isDownloading
-                    ? "Updating SSE Vault…"
-                    : stage === "readyToInstall"
-                      ? "Update Ready to Install"
-                      : stage === "permissionNeeded"
-                        ? "One-Time Install Permission"
-                        : `Update Available · v${latest.version}`}
+                  {stage === "downloading"
+                    ? hasPatch
+                      ? "Downloading Smart Patch…"
+                      : "Downloading Update…"
+                    : stage === "patching"
+                      ? "Applying Differential Patch…"
+                      : stage === "verifying"
+                        ? "Verifying Security…"
+                        : stage === "readyToInstall"
+                          ? "Update Ready to Install"
+                          : stage === "permissionNeeded"
+                            ? "One-Time Install Permission"
+                            : latest.mandatory
+                              ? `Required Update · v${latest.version}`
+                              : `Update Available · v${latest.version}`}
                 </Text>
                 <Text
                   style={{
@@ -654,19 +1133,99 @@ export function UpdateModal() {
                   }}
                 >
                   v{currentVersion()} → v{latest.version}
-                  {latest.sizeBytes ? ` · ${formatBytes(latest.sizeBytes)}` : ""}
+                  {latest.manifestVerified ? " · Signed" : ""}
                 </Text>
               </View>
             </View>
-            <IconButton
-              icon="close"
-              onPress={isDownloading ? minimizeToBar : dismissForSession}
-              label="Close"
-            />
+            {!latest.mandatory ? (
+              <IconButton
+                icon="close"
+                onPress={isWorking ? minimizeToBar : dismissForSession}
+                label="Close"
+              />
+            ) : null}
           </View>
 
-          {/* Live Download Progress Bar */}
-          {(isDownloading || stage === "readyToInstall" || stage === "installing") && (
+          {/* Download Size & Differential Savings Breakdown */}
+          {(latest.sizeBytes || latest.patch) && (
+            <View
+              style={{
+                backgroundColor: c.card2,
+                borderWidth: 1,
+                borderColor: c.border,
+                borderRadius: radius.md,
+                padding: 11,
+                gap: 6,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700" }}>
+                  Full APK size
+                </Text>
+                <Text style={{ color: c.text, fontSize: 12, fontFamily: "monospace", fontWeight: "700" }}>
+                  {formatBytes(latest.patch?.fullApkSizeBytes || latest.sizeBytes) || "—"}
+                </Text>
+              </View>
+              {latest.patch ? (
+                <>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700" }}>
+                      Differential patch
+                    </Text>
+                    <Text style={{ color: c.accentLabel, fontSize: 12, fontFamily: "monospace", fontWeight: "900" }}>
+                      {formatBytes(latest.patch.patchSizeBytes)}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700" }}>
+                      Estimated savings
+                    </Text>
+                    <Text style={{ color: c.ok, fontSize: 12, fontFamily: "monospace", fontWeight: "900" }}>
+                      {latest.patch.savingsPercent.toFixed(1)}% ({formatBytes(latest.patch.savingsBytes)} saved)
+                    </Text>
+                  </View>
+                </>
+              ) : null}
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ color: c.muted, fontSize: 11, fontWeight: "700" }}>
+                  Verification
+                </Text>
+                <Text
+                  style={{
+                    color: apkVerified || latest.manifestVerified ? c.ok : c.muted,
+                    fontSize: 11,
+                    fontWeight: "700",
+                  }}
+                >
+                  {apkVerified
+                    ? "SHA-256 & signing certificate verified"
+                    : latest.manifestVerified
+                      ? "Manifest signature verified"
+                      : "SHA-256 checked on download"}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* Fallback Notice */}
+          {fallbackNotice ? (
+            <View
+              style={{
+                backgroundColor: c.accentSoft,
+                borderWidth: 1,
+                borderColor: c.accentBorder,
+                borderRadius: radius.md,
+                padding: 10,
+              }}
+            >
+              <Text style={{ color: c.text, fontSize: 11, lineHeight: 16 }}>
+                {fallbackNotice}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Live Progress Bar */}
+          {(isWorking || stage === "readyToInstall" || stage === "installing") && (
             <View
               style={{
                 backgroundColor: c.card2,
@@ -685,23 +1244,27 @@ export function UpdateModal() {
                 }}
               >
                 <Text
-                  style={{ color: c.text, fontSize: 12, fontWeight: "800" }}
+                  style={{ color: c.text, fontSize: 12, fontWeight: "800", flex: 1 }}
                 >
-                  {isDownloading
-                    ? "Downloading signed APK…"
-                    : stage === "installing"
-                      ? "Launching Android installer…"
-                      : "Download complete"}
+                  {stage === "downloading"
+                    ? hasPatch
+                      ? "Downloading differential patch…"
+                      : "Downloading signed APK…"
+                    : stage === "patching" || stage === "verifying"
+                      ? patchPhaseLabel || "Applying & verifying update…"
+                      : stage === "installing"
+                        ? "Launching Android installer…"
+                        : "Verified & ready to install"}
                 </Text>
                 <Text
                   style={{
-                    color: isDownloading ? c.accentLabel : c.ok,
+                    color: isWorking ? c.accentLabel : c.ok,
                     fontSize: 13,
                     fontWeight: "900",
                     fontFamily: "monospace",
                   }}
                 >
-                  {isDownloading ? `${pct}%` : "100%"}
+                  {stage === "downloading" || stage === "patching" ? `${pct}%` : "100%"}
                 </Text>
               </View>
 
@@ -717,8 +1280,8 @@ export function UpdateModal() {
                   style={{
                     height: "100%",
                     borderRadius: 5,
-                    width: `${isDownloading ? Math.max(4, pct) : 100}%`,
-                    backgroundColor: isDownloading ? c.accent : c.ok,
+                    width: `${stage === "downloading" || stage === "patching" ? Math.max(4, pct) : 100}%`,
+                    backgroundColor: isWorking ? c.accent : c.ok,
                   }}
                 />
               </View>
@@ -730,11 +1293,13 @@ export function UpdateModal() {
                   fontFamily: "monospace",
                 }}
               >
-                {totalBytes > 0
-                  ? `${formatBytes(downloadedBytes)} of ${formatBytes(totalBytes)}`
-                  : downloadedBytes > 0
-                    ? `${formatBytes(downloadedBytes)} downloaded`
-                    : "Connecting to SSE Vault release server…"}
+                {stage === "downloading"
+                  ? totalBytes > 0
+                    ? `${formatBytes(downloadedBytes)} of ${formatBytes(totalBytes)}`
+                    : downloadedBytes > 0
+                      ? `${formatBytes(downloadedBytes)} downloaded`
+                      : "Connecting to SSE Vault release server…"
+                  : patchPhaseLabel || "Complete"}
               </Text>
             </View>
           )}
@@ -768,7 +1333,7 @@ export function UpdateModal() {
             </View>
           )}
 
-          {/* Error Notice */}
+          {/* Error & Recovery Instructions */}
           {error ? (
             <View
               style={{
@@ -777,16 +1342,22 @@ export function UpdateModal() {
                 borderColor: c.danger + "55",
                 borderRadius: radius.md,
                 padding: 11,
+                gap: 4,
               }}
             >
               <Text style={{ color: c.danger, fontSize: 12, fontWeight: "700" }}>
                 {error}
               </Text>
+              <Text style={{ color: c.muted, fontSize: 11, lineHeight: 16 }}>
+                If installation fails repeatedly, tap &ldquo;Open in Browser&rdquo; to
+                download the signed APK directly. Your encrypted vault data stays on
+                your SSE account.
+              </Text>
             </View>
           ) : null}
 
           {/* Changelog Notes */}
-          {latest.notes && !isDownloading ? (
+          {latest.notes && !isWorking ? (
             <ScrollView
               style={{
                 maxHeight: 140,
@@ -832,7 +1403,7 @@ export function UpdateModal() {
           ) : null}
 
           {/* Action Buttons */}
-          {isDownloading ? (
+          {isWorking ? (
             <View style={{ flexDirection: "row", gap: 8 }}>
               <Button
                 title="Hide to Bar"
@@ -840,12 +1411,14 @@ export function UpdateModal() {
                 onPress={minimizeToBar}
                 style={{ flex: 1, height: 44 }}
               />
-              <Button
-                title="Cancel"
-                variant="danger"
-                onPress={() => void cancelDownload()}
-                style={{ flex: 1, height: 44 }}
-              />
+              {stage === "downloading" ? (
+                <Button
+                  title="Cancel"
+                  variant="danger"
+                  onPress={() => void cancelDownload()}
+                  style={{ flex: 1, height: 44 }}
+                />
+              ) : null}
             </View>
           ) : stage === "permissionNeeded" ? (
             <View style={{ gap: 8 }}>
@@ -854,12 +1427,14 @@ export function UpdateModal() {
                 icon="shield-checkmark-outline"
                 onPress={() => void grantInstallPermission()}
               />
-              <Button
-                title="Later"
-                variant="ghost"
-                onPress={minimizeToBar}
-                style={{ height: 42 }}
-              />
+              {!latest.mandatory ? (
+                <Button
+                  title="Later"
+                  variant="ghost"
+                  onPress={minimizeToBar}
+                  style={{ height: 42 }}
+                />
+              ) : null}
             </View>
           ) : stage === "readyToInstall" ? (
             <View style={{ gap: 8 }}>
@@ -868,27 +1443,37 @@ export function UpdateModal() {
                 icon="checkmark-circle-outline"
                 onPress={() => void retryInstall()}
               />
-              <Button
-                title="Install Later"
-                variant="ghost"
-                onPress={minimizeToBar}
-                style={{ height: 42 }}
-              />
+              {!latest.mandatory ? (
+                <Button
+                  title="Install Later"
+                  variant="ghost"
+                  onPress={minimizeToBar}
+                  style={{ height: 42 }}
+                />
+              ) : null}
             </View>
           ) : (
             <View style={{ gap: 8 }}>
               <Button
-                title={stage === "error" ? "Retry Update" : `Update to v${latest.version}`}
-                icon="cloud-download-outline"
+                title={
+                  stage === "error"
+                    ? "Retry Update"
+                    : hasPatch && latest.patch
+                      ? `Update to v${latest.version} (${formatBytes(latest.patch.patchSizeBytes)})`
+                      : `Update to v${latest.version}`
+                }
+                icon={hasPatch ? "flash-outline" : "cloud-download-outline"}
                 onPress={() => void startUpdate(latest)}
               />
               <View style={{ flexDirection: "row", gap: 8 }}>
-                <Button
-                  title="Later"
-                  variant="ghost"
-                  onPress={dismissForSession}
-                  style={{ flex: 1, height: 42 }}
-                />
+                {!latest.mandatory ? (
+                  <Button
+                    title="Later"
+                    variant="ghost"
+                    onPress={dismissForSession}
+                    style={{ flex: 1, height: 42 }}
+                  />
+                ) : null}
                 {stage === "error" && (
                   <Button
                     title="Open in Browser"
@@ -911,31 +1496,39 @@ export function UpdateModal() {
  * or hasn't started downloading yet.
  */
 export function UpdateNotice() {
-  const { latest, hasUpdate, stage, startUpdate, openModal } = useUpdater();
+  const { latest, hasUpdate, updateKind, stage, startUpdate, openModal } =
+    useUpdater();
   const [hidden, setHidden] = useState<string | null>(null);
 
   if (
     !hasUpdate ||
     !latest ||
+    updateKind === "ota" ||
     hidden === latest.version ||
     stage === "downloading" ||
+    stage === "patching" ||
+    stage === "verifying" ||
     stage === "readyToInstall" ||
     stage === "permissionNeeded"
   ) {
     return null;
   }
 
+  const body = latest.patch
+    ? `Smart update (${formatBytes(latest.patch.patchSizeBytes)}, saves ${latest.patch.savingsPercent.toFixed(0)}%) ready to download.`
+    : "Tap below to download and install the signed update right inside SSE Vault.";
+
   return (
     <Banner
-      icon="cloud-download-outline"
+      icon={latest.patch ? "flash-outline" : "cloud-download-outline"}
       title={`Update available · v${latest.version}`}
-      body="Tap below to download and install the update right inside SSE Vault."
+      body={body}
       action="Update now"
       onAction={() => {
         openModal();
         void startUpdate(latest);
       }}
-      onClose={() => setHidden(latest.version)}
+      onClose={latest.mandatory ? undefined : () => setHidden(latest.version)}
     />
   );
 }

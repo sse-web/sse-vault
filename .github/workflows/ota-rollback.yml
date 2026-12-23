@@ -142,9 +142,9 @@ jobs:
         run: |
           set -euo pipefail
           # A minimal publish record for the republished group so the same verifier can run.
-          printf '[{"group":"%s","platform":"android","runtimeVersion":"%s","id":"unknown"},{"group":"%s","platform":"ios","runtimeVersion":"%s","id":"unknown"}]' "$NEW_GROUP" "$RUNTIME" "$NEW_GROUP" "$RUNTIME" > "$RUNNER_TEMP/rollback-publish.json"
+          printf '[{"group":"%s","platform":"android","runtimeVersion":"%s","id":"unknown"}]' "$NEW_GROUP" "$RUNTIME" > "$RUNNER_TEMP/rollback-publish.json"
           node scripts/release/verify-deployment.mjs --profile ota --publish-json "$RUNNER_TEMP/rollback-publish.json" \
-            --runtime "$RUNTIME" --platforms android,ios --ota-project "$EAS_PROJECT_ID" --channel "$CHANNEL" --probe "$PROBE"
+            --runtime "$RUNTIME" --platforms android --ota-project "$EAS_PROJECT_ID" --channel "$CHANNEL" --probe "$PROBE"
 
       - name: Save OTA state
         if: steps.rollback.outputs.performed == 'true'

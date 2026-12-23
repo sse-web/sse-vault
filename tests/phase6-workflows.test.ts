@@ -89,7 +89,7 @@ function realGraph() {
   return JSON.parse(spawnSync("python3", ["-c", code], { encoding: "utf8" }).stdout) as Record<string, { needs: string[]; if?: string; uses?: string }>;
 }
 
-test("app-update.yml has the required graph: classify -> OTA | check_release -> (Android || iOS) -> release", { skip }, () => {
+test("app-update.yml has the required graph: classify -> OTA | check_release -> (Android || Desktop) -> release", { skip }, () => {
   const g = realGraph();
   assert.deepEqual(g.classify.needs, []);
   assert.deepEqual([...g.ota_update.needs].sort(), ["classify", "verify_web"]);
@@ -98,20 +98,23 @@ test("app-update.yml has the required graph: classify -> OTA | check_release -> 
   assert.match(g.check_release.if ?? "", /== 'NATIVE'/);
   assert.deepEqual([...g.android_build.needs].sort(), ["check_release", "classify", "verify_web"]);
   assert.match(g.android_build.if ?? "", /build_android == 'true'/);
-  assert.ok(!g.android_build.needs.includes("ios_build"), "Android does not wait on iOS");
-  assert.deepEqual([...g.ios_build.needs].sort(), ["check_release", "classify", "verify_web"]);
-  assert.match(g.ios_build.if ?? "", /build_ios == 'true'/);
-  assert.ok(!g.ios_build.needs.includes("android_build"), "iOS runs in parallel with Android");
-  assert.deepEqual([...g.publish_release.needs].sort(), ["android_build", "check_release", "classify", "ios_build"]);
+  assert.ok(!("ios_build" in g), "Mobile iOS build removed");
+  for (const dj of ["desktop_win_build", "desktop_mac_build", "desktop_linux_build"]) {
+    assert.deepEqual([...g[dj].needs].sort(), ["check_release", "classify", "verify_web"]);
+    assert.ok(!g[dj].needs.includes("android_build"), `${dj} runs in parallel with Android`);
+  }
+  assert.deepEqual([...g.android_aab_build.needs].sort(), ["check_release", "classify", "verify_web"]);
+  assert.match(g.android_aab_build.if ?? "", /build_android_aab == 'true'/);
+  assert.deepEqual([...g.publish_release.needs].sort(), ["android_aab_build", "android_build", "check_release", "classify", "desktop_linux_build", "desktop_mac_build", "desktop_win_build"]);
   assert.match(g.publish_release.if ?? "", /always\(\)/);
-  assert.match(g.publish_release.if ?? "", /android_build\.result == 'success' \|\| needs\.ios_build\.result == 'success'/);
+  assert.match(g.publish_release.if ?? "", /desktop_mac_build\.result == 'success'/);
   assert.ok(g.verify_release.needs.includes("publish_release"));
   assert.ok(!g.verify_release.needs.includes("android_build"), "verification runs even for iOS-only partial releases");
   assert.ok(g.notify_release.needs.includes("verify_release"), "only verified releases are announced");
   assert.match(g.notify_release.if ?? "", /verify_release\.result == 'success'/);
   assert.equal(g.verify_web.uses, "./.github/workflows/verify-web.yml");
   assert.match(g.verify_web.if ?? "", /!= 'NO_CHANGE'/);
-  for (const j of ["ota_update", "check_release", "android_build", "ios_build", "publish_release", "verify_release", "verify_web"]) {
+  for (const j of ["ota_update", "check_release", "android_build", "desktop_win_build", "desktop_mac_build", "desktop_linux_build", "publish_release", "verify_release", "verify_web"]) {
     assert.ok(!(g[j].needs ?? []).includes("pipeline_status"), "no job waits on the final verdict");
   }
   assert.ok(g.pipeline_status.needs.length >= 9 && /always\(\)/.test(g.pipeline_status.if ?? ""));

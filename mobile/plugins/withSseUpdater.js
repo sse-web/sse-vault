@@ -6,7 +6,12 @@ const {
   withMainApplication,
 } = require("expo/config-plugins");
 
-const KOTLIN_FILES = ["SseUpdaterModule.kt", "SseUpdaterPackage.kt"];
+const KOTLIN_FILES = [
+  "SseUpdaterModule.kt",
+  "SseUpdaterPackage.kt",
+  "SseDiffPatcher.kt",
+  "SseManifestVerifier.kt",
+];
 
 function withUpdaterFiles(config) {
   return withDangerousMod(config, [

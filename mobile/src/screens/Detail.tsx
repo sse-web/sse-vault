@@ -76,9 +76,9 @@ export default function Detail({
   const [showHistory, setShowHistory] = useState(false);
   const [folderList, setFolderList] = useState<Array<{ id: string; name: string }>>([]);
   useEffect(() => {
-    if (!item.folderId) return;
+    if (!item?.folderId) return;
     api.folders().then(setFolderList).catch(() => {});
-  }, [item.folderId]);
+  }, [item?.folderId]);
   const folderNameFor = (id: string) => folderList.find((f) => f.id === id)?.name ?? "Folder";
   const [revealCf, setRevealCf] = useState<Record<string, boolean>>({});
   const [shareOpen, setShareOpen] = useState(false);

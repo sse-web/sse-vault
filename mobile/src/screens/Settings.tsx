@@ -216,11 +216,17 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
   };
 
   const checkUpdates = async () => {
+    if (ota.stage === "ready") {
+      await ota.apply();
+      return;
+    }
     setChecking(true);
     const r = await updater.checkNow(true);
     setChecking(false);
-    if (!r.hasUpdate) {
-      toast.show(r.latest ? "You're up to date" : "Couldn't check for updates");
+    if (r.hasUpdate && r.kind === "ota") {
+      toast.show("Update ready — tap to restart");
+    } else if (!r.hasUpdate) {
+      toast.show(r.latest || ota.stage !== "off" ? "You're up to date" : "Couldn't check for updates");
     }
   };
 
@@ -497,35 +503,8 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
             title={`SSE Vault ${LATEST_VERSION}`}
             subtitle={
               ota.stage === "off"
-                ? `App build ${Application.nativeApplicationVersion ?? "?"} · instant updates off in this build`
-                : `App build ${Application.nativeApplicationVersion ?? "?"} · runtime ${ota.info.runtimeVersion ?? "?"} · ${ota.info.embedded ? "built-in bundle" : "updated over the air"}`
-            }
-          />
-          <SettingsRow
-            icon="cloud-download-outline"
-            title="Instant updates"
-            subtitle={
-              ota.stage === "off"
-                ? "Not available in this build. APK updates still work."
-                : ota.stage === "checking"
-                  ? "Checking…"
-                  : ota.stage === "downloading"
-                    ? "Downloading update…"
-                    : ota.stage === "ready"
-                      ? "Update downloaded. Tap to restart and apply."
-                      : ota.stage === "error"
-                        ? ota.error || "Could not check."
-                        : `Up to date · ${ota.info.embedded ? "built-in" : "OTA"} bundle`
-            }
-            onPress={
-              ota.stage === "off"
-                ? undefined
-                : ota.stage === "ready"
-                  ? () => void ota.apply()
-                  : async () => {
-                      const r = await ota.check(true);
-                      toast.show(r === "none" ? "You have the latest version" : r === "ready" ? "Update ready" : "Could not check");
-                    }
+                ? `App build ${Application.nativeApplicationVersion ?? currentVersion()}`
+                : `App build ${Application.nativeApplicationVersion ?? currentVersion()} · ${ota.info.embedded ? "built-in bundle" : "updated over the air"}`
             }
           />
           <SettingsRow
@@ -686,7 +665,7 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
           <SettingsRow
             icon="cloud-download-outline"
             title="Auto-download updates on open"
-            subtitle="Automatically downloads new APK with a live progress bar on launch"
+            subtitle="Automatically downloads instant or smart differential updates on launch"
             right={
               <Switch
                 value={updater.autoDownloadOnOpen}
@@ -704,15 +683,30 @@ export default function Settings({ onImport, onTrash, onArchive, onDevices, onNo
             title="Check for updates"
             subtitle={
               updater.stage === "downloading"
-                ? `Downloading v${updater.latest?.version} · ${Math.round(updater.progress * 100)}%`
-                : `Installed version v${currentVersion()}`
+                ? `Downloading v${updater.latest?.version}${updater.updateKind === "patch" ? " patch" : ""} · ${Math.round(updater.progress * 100)}%`
+                : updater.stage === "patching" || updater.stage === "verifying"
+                  ? updater.patchPhaseLabel || `Applying v${updater.latest?.version}…`
+                  : updater.stage === "readyToInstall" && updater.latest
+                    ? `Update v${updater.latest.version} ready · Tap to install`
+                    : ota.stage === "ready"
+                      ? "Update downloaded · Tap to restart and apply"
+                      : ota.stage === "downloading"
+                        ? "Downloading instant update…"
+                        : checking || updater.stage === "checking" || ota.stage === "checking"
+                          ? "Checking for updates…"
+                          : `Installed version v${currentVersion()}`
             }
             onPress={
-              updater.stage === "downloading"
+              updater.stage === "downloading" ||
+              updater.stage === "patching" ||
+              updater.stage === "verifying" ||
+              (updater.stage === "readyToInstall" && updater.latest)
                 ? updater.openModal
-                : checking
-                  ? undefined
-                  : checkUpdates
+                : ota.stage === "ready"
+                  ? () => void ota.apply()
+                  : checking
+                    ? undefined
+                    : checkUpdates
             }
           />
           <SettingsRow
