@@ -880,7 +880,7 @@ jobs:
 
   desktop_mac_build:
     name: Build macOS Desktop (.dmg / .zip)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     needs: [classify, verify_web, check_release]
     if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_mac == 'true'
@@ -912,7 +912,7 @@ jobs:
 
   desktop_linux_build:
     name: Build Linux Desktop (.AppImage / .deb / .rpm / .zip / .tar.gz)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [classify, verify_web, check_release]
     if: needs.classify.outputs.type == 'NATIVE' && needs.check_release.outputs.build_desktop_linux == 'true'
     defaults:
